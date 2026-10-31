@@ -2,7 +2,8 @@
 //!
 //! The host exposes a local TCP/UDP port; the joiner gets the same port on its own
 //! localhost. TCP connections map to QUIC bidirectional streams, UDP packets map to
-//! QUIC datagrams prefixed with a 4-byte flow id (one flow per local UDP client).
+//! QUIC datagrams prefixed with a flow id (one flow per local UDP client) and split
+//! into fragments when bigger than a datagram.
 //!
 //! Direct-only policy: the relay is only used for rendezvous (QUIC handshake and
 //! hole punching coordination). No application byte, the access token included, is
@@ -40,7 +41,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const ALPN: &[u8] = b"pinhole/tunnel/1";
+/// v2: UDP packets bigger than a datagram are split into fragments.
+const ALPN: &[u8] = b"pinhole/tunnel/2";
 const TICKET_PREFIX: &str = "ph1_";
 /// A real code is ~150 characters; anything much longer is not one.
 const MAX_TICKET_LEN: usize = 2048;
@@ -77,7 +79,14 @@ const UDP_FLOW_IDLE: Duration = Duration::from_secs(120);
 const UDP_FLOW_QUEUE: usize = 64;
 /// Largest UDP payload; smaller buffers would truncate (or fail, on Windows).
 const UDP_BUF_LEN: usize = 65536;
-const FLOW_ID_LEN: usize = 4;
+/// Datagram header: flow id (u32), packet number (u16), fragment index, fragment count.
+const FRAME_HEADER_LEN: usize = 8;
+/// Fragments per UDP packet: 64 × ~1150 bytes covers the largest UDP payload.
+const MAX_FRAGMENTS: usize = 64;
+/// Fragmented packets being put back together at once, per connection side.
+const MAX_REASSEMBLING: usize = 64;
+/// A packet still missing fragments after this long is dropped (one was lost).
+const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(2);
 
 const CLOSE_SETUP_FAILED: u32 = 1;
 const CLOSE_RELAY_PATH: u32 = 2;
@@ -686,8 +695,9 @@ async fn serve_udp(conn: Connection, port: u16, cancel: &CancellationToken) {
     // Each flow is a task that owns its local socket; it ends (dropping its receiver)
     // after `UDP_FLOW_IDLE` without traffic.
     let mut flows: HashMap<u32, mpsc::Sender<Bytes>> = HashMap::new();
+    let mut reassembler = Reassembler::default();
     while let Ok(datagram) = conn.read_datagram().await {
-        let Some((id, payload)) = unframe(datagram) else {
+        let Some((id, payload)) = unframe(datagram).and_then(|f| reassembler.push(f, Instant::now())) else {
             continue;
         };
         if flows.get(&id).is_some_and(mpsc::Sender::is_closed) {
@@ -718,6 +728,7 @@ async fn serve_udp(conn: Connection, port: u16, cancel: &CancellationToken) {
 
 async fn udp_flow(conn: Connection, sock: UdpSocket, id: u32, mut outbound: mpsc::Receiver<Bytes>) {
     let mut buf = vec![0u8; UDP_BUF_LEN];
+    let mut seq = 0u16;
     let idle = tokio::time::sleep(UDP_FLOW_IDLE);
     tokio::pin!(idle);
     loop {
@@ -731,7 +742,7 @@ async fn udp_flow(conn: Connection, sock: UdpSocket, id: u32, mut outbound: mpsc
             r = sock.recv(&mut buf) => {
                 // Windows reports ICMP "port unreachable" as a recv error; just keep going.
                 let Ok(n) = r else { continue };
-                let _ = conn.send_datagram(frame(id, &buf[..n]));
+                send_packet(&conn, id, &mut seq, &buf[..n]);
             }
         }
         idle.as_mut().reset(tokio::time::Instant::now() + UDP_FLOW_IDLE);
@@ -908,18 +919,20 @@ async fn client_udp(conn: &Connection, sock: &UdpSocket) {
     let mut flows = FlowTable::default();
     let mut sweep = tokio::time::interval(UDP_FLOW_IDLE / 4);
     let mut buf = vec![0u8; UDP_BUF_LEN];
+    let mut seq = 0u16;
+    let mut reassembler = Reassembler::default();
     loop {
         tokio::select! {
             _ = sweep.tick() => flows.expire(Instant::now()),
             r = sock.recv_from(&mut buf) => {
                 let Ok((n, from)) = r else { continue };
                 if let Some(id) = flows.id_for(from, Instant::now()) {
-                    let _ = conn.send_datagram(frame(id, &buf[..n]));
+                    send_packet(conn, id, &mut seq, &buf[..n]);
                 }
             }
             r = conn.read_datagram() => {
                 let Ok(datagram) = r else { return };
-                if let Some((id, payload)) = unframe(datagram)
+                if let Some((id, payload)) = unframe(datagram).and_then(|f| reassembler.push(f, Instant::now()))
                     && let Some(addr) = flows.addr_of(id, Instant::now())
                 {
                     let _ = sock.send_to(&payload, addr).await;
@@ -1111,16 +1124,114 @@ async fn pipe(conn: &Connection, tcp: TcpStream, mut send: SendStream, mut recv:
     }
 }
 
-fn frame(id: u32, payload: &[u8]) -> Bytes {
-    let mut buf = Vec::with_capacity(FLOW_ID_LEN + payload.len());
-    buf.extend_from_slice(&id.to_be_bytes());
-    buf.extend_from_slice(payload);
-    buf.into()
+/// Sends a local UDP packet as one datagram, or several if it's bigger than what the
+/// connection carries (the minimum MTU of all its paths, the relay's included).
+/// Dropped if it can't be sent, like on a congested link.
+fn send_packet(conn: &Connection, id: u32, seq: &mut u16, payload: &[u8]) {
+    let Some(max) = conn.max_datagram_size() else { return };
+    *seq = seq.wrapping_add(1);
+    for datagram in frame(id, *seq, payload, max).into_iter().flatten() {
+        let _ = conn.send_datagram(datagram);
+    }
 }
 
-fn unframe(datagram: Bytes) -> Option<(u32, Bytes)> {
-    let id = datagram.first_chunk::<FLOW_ID_LEN>()?;
-    Some((u32::from_be_bytes(*id), datagram.slice(FLOW_ID_LEN..)))
+/// Splits a UDP packet into datagrams of at most `max` bytes, or `None` if that takes
+/// more than `MAX_FRAGMENTS`.
+fn frame(id: u32, seq: u16, payload: &[u8], max: usize) -> Option<Vec<Bytes>> {
+    let chunk = max.checked_sub(FRAME_HEADER_LEN).filter(|&c| c > 0)?;
+    let count = payload.len().div_ceil(chunk).max(1);
+    if count > MAX_FRAGMENTS {
+        return None;
+    }
+    let datagrams = (0..count).map(|index| {
+        let part = &payload[index * chunk..payload.len().min((index + 1) * chunk)];
+        let mut buf = Vec::with_capacity(FRAME_HEADER_LEN + part.len());
+        buf.extend_from_slice(&id.to_be_bytes());
+        buf.extend_from_slice(&seq.to_be_bytes());
+        buf.extend_from_slice(&[index as u8, count as u8]);
+        buf.extend_from_slice(part);
+        buf.into()
+    });
+    Some(datagrams.collect())
+}
+
+/// One datagram's share of a UDP packet.
+struct Fragment {
+    id: u32,
+    seq: u16,
+    index: usize,
+    count: usize,
+    data: Bytes,
+}
+
+fn unframe(datagram: Bytes) -> Option<Fragment> {
+    let header = datagram.first_chunk::<FRAME_HEADER_LEN>()?;
+    let [a, b, c, d, s0, s1, index, count] = *header;
+    let (index, count) = (usize::from(index), usize::from(count));
+    if index >= count || count > MAX_FRAGMENTS {
+        return None;
+    }
+    Some(Fragment {
+        id: u32::from_be_bytes([a, b, c, d]),
+        seq: u16::from_be_bytes([s0, s1]),
+        index,
+        count,
+        data: datagram.slice(FRAME_HEADER_LEN..),
+    })
+}
+
+/// Puts fragmented UDP packets back together. A packet missing a fragment is dropped
+/// after `REASSEMBLY_TIMEOUT`, or sooner when `MAX_REASSEMBLING` newer ones are waiting.
+#[derive(Default)]
+struct Reassembler {
+    pending: HashMap<(u32, u16), Partial>,
+}
+
+struct Partial {
+    parts: Vec<Option<Bytes>>,
+    missing: usize,
+    started: Instant,
+}
+
+impl Reassembler {
+    /// The flow id and the whole packet, once its last fragment arrives.
+    fn push(&mut self, frag: Fragment, now: Instant) -> Option<(u32, Bytes)> {
+        if frag.count == 1 {
+            return Some((frag.id, frag.data));
+        }
+        let key = (frag.id, frag.seq);
+        if !self.pending.contains_key(&key) {
+            self.pending
+                .retain(|_, p| now.duration_since(p.started) < REASSEMBLY_TIMEOUT);
+            if self.pending.len() >= MAX_REASSEMBLING
+                && let Some(oldest) = self.pending.iter().min_by_key(|(_, p)| p.started).map(|(k, _)| *k)
+            {
+                self.pending.remove(&oldest);
+            }
+        }
+        let partial = self.pending.entry(key).or_insert_with(|| Partial {
+            parts: vec![None; frag.count],
+            missing: frag.count,
+            started: now,
+        });
+        if partial.parts.len() != frag.count {
+            return None;
+        }
+        let slot = &mut partial.parts[frag.index];
+        if slot.is_none() {
+            *slot = Some(frag.data);
+            partial.missing -= 1;
+        }
+        if partial.missing > 0 {
+            return None;
+        }
+        let parts = self.pending.remove(&key)?.parts;
+        let mut packet = Vec::with_capacity(parts.iter().flatten().map(Bytes::len).sum());
+        for part in parts.iter().flatten() {
+            packet.extend_from_slice(part);
+        }
+        Some((frag.id, packet.into()))
+    }
 }
 
 #[cfg(test)]

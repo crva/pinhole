@@ -70,20 +70,79 @@ fn ticket_addr_hides_ips() {
 
 // --- UDP framing -------------------------------------------------------------
 
+/// Frames `payload`, then feeds the datagrams (in `order`) to a fresh reassembler.
+fn roundtrip(payload: &[u8], max: usize, order: impl Fn(&mut Vec<Bytes>)) -> Option<(u32, Bytes)> {
+    let mut datagrams = frame(0xDEAD_BEEF, 7, payload, max).unwrap();
+    assert!(datagrams.iter().all(|d| d.len() <= max));
+    order(&mut datagrams);
+    let mut reassembler = Reassembler::default();
+    let now = Instant::now();
+    let mut out = None;
+    for d in datagrams {
+        assert!(out.is_none(), "packet complete before its last fragment");
+        out = reassembler.push(unframe(d).unwrap(), now);
+    }
+    out
+}
+
 #[test]
 fn frame_roundtrip() {
-    for payload in [&b""[..], b"x", &[0xAB; 1200]] {
-        let (id, out) = unframe(frame(0xDEAD_BEEF, payload)).unwrap();
-        assert_eq!(id, 0xDEAD_BEEF);
-        assert_eq!(&out[..], payload);
+    let big: Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
+    for payload in [&b""[..], b"x", &[0xAB; 1192], &[0xCD; 1193], &big, &[0xEF; 65507]] {
+        for order in [|_: &mut Vec<Bytes>| {}, |d: &mut Vec<Bytes>| d.reverse()] {
+            let (id, out) = roundtrip(payload, 1200, order).unwrap();
+            assert_eq!(id, 0xDEAD_BEEF);
+            assert_eq!(&out[..], payload);
+        }
     }
 }
 
 #[test]
-fn unframe_rejects_short_datagrams() {
-    for short in [&b""[..], b"\x00", b"\x00\x00\x00"] {
-        assert!(unframe(Bytes::copy_from_slice(short)).is_none());
+fn frame_splits_only_when_needed() {
+    assert_eq!(frame(1, 1, &[0; 1192], 1200).unwrap().len(), 1);
+    assert_eq!(frame(1, 1, &[0; 1193], 1200).unwrap().len(), 2);
+    // Too many fragments, or no room for any payload.
+    assert!(frame(1, 1, &[0; 65507], 100).is_none());
+    assert!(frame(1, 1, b"x", FRAME_HEADER_LEN).is_none());
+}
+
+#[test]
+fn unframe_rejects_bad_datagrams() {
+    let bad: [&[u8]; 5] = [
+        b"",
+        b"\x00\x00\x00\x01\x00\x01\x00",
+        b"\x00\x00\x00\x01\x00\x01\x00\x00", // 0 fragments
+        b"\x00\x00\x00\x01\x00\x01\x02\x02", // index past the end
+        b"\x00\x00\x00\x01\x00\x01\x00\xff", // too many fragments
+    ];
+    for datagram in bad {
+        assert!(unframe(Bytes::copy_from_slice(datagram)).is_none());
     }
+}
+
+#[test]
+fn reassembler_drops_incomplete_packets() {
+    let t0 = Instant::now();
+    let mut reassembler = Reassembler::default();
+    let first_half = |seq| unframe(frame(1, seq, &[0; 3000], 1200).unwrap().remove(0)).unwrap();
+
+    // A packet that lost a fragment expires...
+    assert!(reassembler.push(first_half(1), t0).is_none());
+    assert!(reassembler.push(first_half(2), t0 + REASSEMBLY_TIMEOUT).is_none());
+    assert!(!reassembler.pending.contains_key(&(1, 1)));
+
+    // ...and the oldest gives way when too many are waiting.
+    for seq in 3..3 + MAX_REASSEMBLING as u16 {
+        let at = t0 + REASSEMBLY_TIMEOUT + Duration::from_millis(seq.into());
+        reassembler.push(first_half(seq), at);
+    }
+    assert_eq!(reassembler.pending.len(), MAX_REASSEMBLING);
+    assert!(!reassembler.pending.contains_key(&(1, 2)));
+
+    // A duplicate fragment doesn't complete a packet.
+    let mut fresh = Reassembler::default();
+    assert!(fresh.push(first_half(9), t0).is_none());
+    assert!(fresh.push(first_half(9), t0).is_none());
 }
 
 #[test]
@@ -248,7 +307,7 @@ async fn udp_share_join() {
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let service_port = server.local_addr().unwrap().port();
     tokio::spawn(async move {
-        let mut buf = [0u8; 2048];
+        let mut buf = vec![0u8; UDP_BUF_LEN];
         while let Ok((n, from)) = server.recv_from(&mut buf).await {
             let _ = server.send_to(&buf[..n], from).await;
         }
@@ -258,11 +317,13 @@ async fn udp_share_join() {
     let guest = local_join(ticket_of(&host)).await;
     wait_for(&guest, "the joiner to connect", |i| i.peers == 1).await;
 
-    // Two local clients: replies must go back to the right one.
-    for msg in [&b"ping from client 1"[..], b"ping from client 2"] {
+    // Local clients: replies must go back to the right one, and packets bigger than a
+    // datagram must arrive whole.
+    let big: Vec<u8> = (0..6000u32).map(|i| i as u8).collect();
+    for msg in [&b"ping from client 1"[..], b"ping from client 2", &big] {
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         client.connect((Ipv4Addr::LOCALHOST, guest.port)).await.unwrap();
-        let mut buf = [0u8; 2048];
+        let mut buf = vec![0u8; UDP_BUF_LEN];
         let mut echoed = None;
         // UDP: retry until the tunnel delivers.
         for _ in 0..20 {
