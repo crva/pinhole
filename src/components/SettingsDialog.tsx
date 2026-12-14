@@ -17,7 +17,17 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
-import { type CloseAction, getCloseAction, getRelay, isPlainHttp, isValidRelay, setCloseAction, setRelay } from "@/lib/settings";
+import {
+  type CloseAction,
+  getCloseAction,
+  getNotify,
+  getRelay,
+  isPlainHttp,
+  isValidRelay,
+  setCloseAction,
+  setNotify,
+  setRelay,
+} from "@/lib/settings";
 
 type Mode = "default" | "custom";
 
@@ -28,6 +38,7 @@ export function SettingsDialog() {
   const [url, setUrl] = useState("");
   const [invalid, setInvalid] = useState(false);
   const [closeAction, setCloseActionState] = useState<CloseAction>("ask");
+  const [notify, setNotifyState] = useState(true);
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -37,6 +48,7 @@ export function SettingsDialog() {
       setUrl(saved ?? "");
       setInvalid(false);
       setCloseActionState(getCloseAction());
+      setNotifyState(getNotify());
     }
     setOpen(next);
   }
@@ -48,6 +60,7 @@ export function SettingsDialog() {
     }
     setRelay(mode === "custom" ? url.trim() : null);
     setCloseAction(closeAction);
+    setNotify(notify);
     toast.success(t("settings.saved"), { description: t("settings.appliesNext") });
     setOpen(false);
   }
@@ -117,6 +130,19 @@ export function SettingsDialog() {
               </SelectContent>
             </Select>
           </div>
+
+          <label className="flex cursor-pointer items-start gap-2 border-t pt-3">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-3.5 accent-primary"
+              checked={notify}
+              onChange={(e) => setNotifyState(e.target.checked)}
+            />
+            <span className="space-y-0.5">
+              <span className="block text-sm font-semibold">{t("settings.notify")}</span>
+              <span className="block text-xs text-muted-foreground">{t("settings.notifyText")}</span>
+            </span>
+          </label>
 
           <p className="border-t pt-3 text-[11px] text-muted-foreground">{t("settings.credits")}</p>
         </div>

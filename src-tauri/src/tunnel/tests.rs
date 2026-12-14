@@ -229,12 +229,20 @@ async fn local_share(proto: Proto, port: u16) -> Tunnel {
 }
 
 async fn local_share_max(proto: Proto, port: u16, max_peers: usize) -> Tunnel {
+    local_share_events(proto, port, max_peers).await.0
+}
+
+/// A share that records its `PeerEvent`s.
+async fn local_share_events(proto: Proto, port: u16, max_peers: usize) -> (Tunnel, Arc<Mutex<Vec<PeerEvent>>>) {
     let endpoint = local_endpoint(true).await;
     let addr = EndpointAddr::from_parts(
         endpoint.id(),
         endpoint.bound_sockets().into_iter().map(TransportAddr::Ip),
     );
-    start_share(endpoint, addr, proto, port, max_peers)
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let recorded = events.clone();
+    let on_peer: PeerHook = Arc::new(move |event| lock(&recorded).push(event));
+    (start_share(endpoint, addr, proto, port, max_peers, on_peer), events)
 }
 
 async fn local_join(ticket: Ticket) -> Tunnel {
@@ -480,6 +488,163 @@ async fn joiner_reconnects_after_a_drop() {
 
     guest.stop().await;
     host.stop().await;
+}
+
+async fn wait_events(events: &Mutex<Vec<PeerEvent>>, what: &str, count: usize) {
+    for _ in 0..100 {
+        if lock(events).len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}: {:?}", lock(events));
+}
+
+#[tokio::test]
+async fn host_is_told_about_joiners() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (host, events) = local_share_events(Proto::Tcp, server.local_addr().unwrap().port(), 1).await;
+    let event = |kind, peer: &Tunnel| PeerEvent {
+        kind,
+        peer: peer.endpoint.id().to_string(),
+    };
+
+    let first = local_join(ticket_of(&host)).await;
+    wait_events(&events, "the joiner to be announced", 1).await;
+    let refused = local_join(ticket_of(&host)).await;
+    wait_for(&refused, "the second joiner to be refused", |i| {
+        i.phase == Phase::Failed
+    })
+    .await;
+
+    // Removed by the host, who knows already: no `Left`.
+    host.disconnect(&first.endpoint.id().to_string(), false);
+    wait_for(&first, "the joiner to be kicked", |i| i.phase == Phase::Failed).await;
+
+    let last = local_join(ticket_of(&host)).await;
+    wait_for(&last, "the last joiner to connect", |i| i.phase == Phase::Connected).await;
+    let expected = [
+        event(PeerEventKind::Joined, &first),
+        event(PeerEventKind::Refused, &refused),
+        event(PeerEventKind::Joined, &last),
+        event(PeerEventKind::Left, &last),
+    ];
+    last.stop().await;
+    wait_events(&events, "the last joiner to leave", expected.len()).await;
+    assert_eq!(*lock(&events), expected);
+
+    for t in [refused, first, host] {
+        t.stop().await;
+    }
+}
+
+/// An endpoint with `key`, like the one a joiner gets when it joins the same share again.
+async fn endpoint_with_key(key: SecretKey) -> Endpoint {
+    configure(Endpoint::builder(presets::Minimal))
+        .secret_key(key)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap()
+}
+
+/// Two joiners on a share for two: returns the host, the one that stays and the other.
+async fn share_with_two_joiners() -> (Tunnel, Tunnel, Tunnel) {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let host = local_share_max(Proto::Tcp, server.local_addr().unwrap().port(), 2).await;
+    let kept = local_join(ticket_of(&host)).await;
+    let gone = local_join(ticket_of(&host)).await;
+    wait_for(&kept, "the first joiner to connect", |i| i.phase == Phase::Connected).await;
+    wait_for(&gone, "the second joiner to connect", |i| i.phase == Phase::Connected).await;
+    wait_for(&host, "the host to see both", |i| i.peers == 2).await;
+    (host, kept, gone)
+}
+
+/// Removes `gone` from the share, then checks it gave up with `kind` while `kept` stayed.
+async fn remove_joiner(host: &Tunnel, kept: &Tunnel, gone: &Tunnel, ban: bool, kind: ErrorKind) {
+    let gone_key = gone.endpoint.id().to_string();
+    assert!(host.info(1).connections.iter().any(|c| c.remote_id == gone_key));
+    host.disconnect(&gone_key, ban);
+
+    // The joiner is told and gives up instead of reconnecting.
+    let info = wait_for(gone, "the joiner to give up", |i| i.phase == Phase::Failed).await;
+    assert_eq!(info.problem.map(|p| p.kind), Some(kind));
+    let host_info = wait_for(host, "the host to drop the joiner", |i| i.peers == 1).await;
+    assert_ne!(host_info.connections[0].remote_id, gone_key);
+    assert_eq!(kept.info(1).phase, Phase::Connected);
+}
+
+#[tokio::test]
+async fn kicked_joiner_can_come_back() {
+    let (host, kept, gone) = share_with_two_joiners().await;
+    remove_joiner(&host, &kept, &gone, false, ErrorKind::Kicked).await;
+
+    let same_key = endpoint_with_key(gone.endpoint.secret_key().clone()).await;
+    let ticket = ticket_of(&host);
+    tokio::time::timeout(Duration::from_secs(10), connect(&same_key, &ticket, &gone.cancel))
+        .await
+        .unwrap()
+        .unwrap();
+    wait_for(&host, "the joiner to be back", |i| i.peers == 2).await;
+
+    same_key.close().await;
+    for t in [gone, kept, host] {
+        t.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn banned_joiner_stays_out() {
+    let (host, kept, gone) = share_with_two_joiners().await;
+    remove_joiner(&host, &kept, &gone, true, ErrorKind::Banned).await;
+
+    // Its key stays refused, even with the right code and a free place.
+    let same_key = endpoint_with_key(gone.endpoint.secret_key().clone()).await;
+    let ticket = ticket_of(&host);
+    let err = tokio::time::timeout(Duration::from_secs(10), connect(&same_key, &ticket, &gone.cancel))
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::Banned);
+    same_key.close().await;
+
+    let other = local_join(ticket_of(&host)).await;
+    wait_for(&other, "another joiner to connect", |i| i.phase == Phase::Connected).await;
+    wait_for(&host, "the host to be full again", |i| i.peers == 2).await;
+
+    // Malformed keys, or a joiner's tunnel: nothing happens.
+    host.disconnect("not a key", true);
+    kept.disconnect(&other.endpoint.id().to_string(), true);
+    assert_eq!(host.info(1).peers, 2);
+
+    for t in [other, gone, kept, host] {
+        t.stop().await;
+    }
+}
+
+#[test]
+fn joiner_key_is_stable_per_host() {
+    let identity = [3u8; 32];
+    let host_a = SecretKey::from_bytes(&[1u8; 32]).public();
+    let host_b = SecretKey::from_bytes(&[2u8; 32]).public();
+    let key = |identity: &[u8; 32], host| joiner_key(identity, host).public();
+    // The same share: the same key, so a ban holds.
+    assert_eq!(key(&identity, host_a), key(&identity, host_a));
+    // Another share or another installation: unrelated keys.
+    assert_ne!(key(&identity, host_a), key(&identity, host_b));
+    assert_ne!(key(&identity, host_a), key(&[4u8; 32], host_a));
+}
+
+#[tokio::test]
+async fn joining_a_joined_share_is_refused() {
+    let code = sample_ticket().encode();
+    let host = sample_ticket().addr.id;
+    let err = join(&code, Some(1), None, &[0u8; 32], &[host]).await.err().unwrap();
+    assert_eq!(err.kind, ErrorKind::AlreadyJoined);
 }
 
 #[tokio::test]

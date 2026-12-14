@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/api";
+import { useJoinerNotifications } from "@/hooks/useJoinerNotifications";
 import { useTunnels } from "@/hooks/useTunnels";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -23,6 +24,7 @@ const TunnelDetails = lazy(() => import("@/components/TunnelDetails").then((m) =
 function App() {
   const { tunnels, refresh } = useTunnels();
   const { t } = useI18n();
+  useJoinerNotifications();
   const [detailsId, setDetailsId] = useState<number | null>(null);
   // A failed tunnel has no details button, so its panel closes too.
   const details = tunnels.find((v) => v.info.id === detailsId && v.info.phase !== "failed");
