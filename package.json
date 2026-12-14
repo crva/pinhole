@@ -1,7 +1,7 @@
 {
   "name": "pinhole",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -19,6 +19,7 @@
     "@fontsource/space-mono": "^5.3.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-notification": "^2.8.1",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.0",
     "country-flag-emoji-polyfill": "^0.1.10",

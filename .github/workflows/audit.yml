@@ -1,0 +1,36 @@
+name: Audit
+
+# Advisories are published against code that hasn't changed, so this also
+# runs weekly: a new one shows up as a failed run even without a push.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails on vulnerabilities only; unmaintained, unsound and yanked crates
+      # are listed as warnings.
+      - run: cargo audit
+        working-directory: src-tauri
+
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Reads package-lock.json only: no install needed.
+      - run: npm audit

@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: the app's own commands (tunnels, keep running in the tray or quit), listening for the close request, and reading/setting the window size to fit the details panel (and the screen width)",
+  "description": "Main window: the app's own commands (tunnels, keep running in the tray or quit), listening for the close request, reading/setting the window size to fit the details panel (and the screen width), and showing a notification when a joiner comes, goes or is refused (the plugin's page script also checks the permission on load)",
   "windows": ["main"],
   "permissions": [
     "allow-share",
     "allow-join",
     "allow-stop",
+    "allow-disconnect",
     "allow-list",
     "allow-hide",
     "allow-quit",
@@ -18,6 +19,8 @@
     "core:window:allow-is-maximized",
     "core:window:allow-is-fullscreen",
     "core:window:allow-current-monitor",
-    "core:window:allow-set-size"
+    "core:window:allow-set-size",
+    "notification:allow-notify",
+    "notification:allow-is-permission-granted"
   ]
 }

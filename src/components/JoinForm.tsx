@@ -6,8 +6,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { UnknownRelayDialog } from "@/components/UnknownRelayDialog";
 import { useI18n } from "@/i18n";
-import { errorText } from "@/lib/status";
+import { getTrustedRelays, setTrustedRelays } from "@/lib/settings";
+import { errorText, isProblem } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
 export function JoinForm({ onDone }: { onDone: () => void }) {
@@ -15,6 +17,8 @@ export function JoinForm({ onDone }: { onDone: () => void }) {
   const [port, setPort] = useState("");
   const [showPort, setShowPort] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** Addresses of an unknown relay waiting for the user's answer. */
+  const [unknown, setUnknown] = useState<string[] | null>(null);
   const { t } = useI18n();
 
   async function paste() {
@@ -25,7 +29,8 @@ export function JoinForm({ onDone }: { onDone: () => void }) {
     }
   }
 
-  async function submit() {
+  /** `confirmed`: the user accepted the unknown relay shown in the dialog. */
+  async function submit(confirmed = false) {
     const code = ticket.trim();
     if (!code) {
       toast.error(t("join.noCode"));
@@ -38,15 +43,22 @@ export function JoinForm({ onDone }: { onDone: () => void }) {
     }
     setBusy(true);
     try {
-      const info = await api.join(code, localPort);
+      const info = await api.join(code, localPort, confirmed);
       setTicket("");
       toast.success(t("join.started"), { description: t("join.startedText", { port: info.port }) });
       onDone();
     } catch (e) {
-      toast.error(t("join.failed"), { description: errorText(e, t) });
+      if (isProblem(e) && e.kind === "unknown_relay") setUnknown((e.detail ?? "").split("\n").filter(Boolean));
+      else toast.error(t("join.failed"), { description: errorText(e, t) });
     } finally {
       setBusy(false);
     }
+  }
+
+  function confirmUnknown(trust: string[]) {
+    if (trust.length) setTrustedRelays([...getTrustedRelays(), ...trust]);
+    setUnknown(null);
+    submit(true);
   }
 
   return (
@@ -98,10 +110,12 @@ export function JoinForm({ onDone }: { onDone: () => void }) {
         )}
       </div>
 
-      <Button className="w-full" disabled={busy} onClick={submit}>
+      <Button className="w-full" disabled={busy} onClick={() => submit()}>
         {busy ? <Loader2 className="animate-spin" /> : <Plug />}
         {busy ? t("join.busy") : t("join.submit")}
       </Button>
+
+      <UnknownRelayDialog addresses={unknown} onCancel={() => setUnknown(null)} onConfirm={confirmUnknown} />
     </div>
   );
 }

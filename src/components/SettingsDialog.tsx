@@ -1,4 +1,4 @@
-import { Settings } from "lucide-react";
+import { Settings, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,20 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
-import { type CloseAction, getCloseAction, getRelay, isPlainHttp, isValidRelay, setCloseAction, setRelay } from "@/lib/settings";
+import {
+  type CloseAction,
+  getCloseAction,
+  getNotify,
+  getRelay,
+  getTrustedRelays,
+  isPlainHttp,
+  isValidRelay,
+  setCloseAction,
+  setNotify,
+  setRelay,
+  setTrustedRelays,
+} from "@/lib/settings";
+import { version } from "../../package.json";
 
 type Mode = "default" | "custom";
 
@@ -28,6 +41,8 @@ export function SettingsDialog() {
   const [url, setUrl] = useState("");
   const [invalid, setInvalid] = useState(false);
   const [closeAction, setCloseActionState] = useState<CloseAction>("ask");
+  const [notify, setNotifyState] = useState(true);
+  const [trusted, setTrusted] = useState<string[]>([]);
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -37,6 +52,8 @@ export function SettingsDialog() {
       setUrl(saved ?? "");
       setInvalid(false);
       setCloseActionState(getCloseAction());
+      setNotifyState(getNotify());
+      setTrusted(getTrustedRelays());
     }
     setOpen(next);
   }
@@ -48,6 +65,8 @@ export function SettingsDialog() {
     }
     setRelay(mode === "custom" ? url.trim() : null);
     setCloseAction(closeAction);
+    setNotify(notify);
+    setTrustedRelays(trusted);
     toast.success(t("settings.saved"), { description: t("settings.appliesNext") });
     setOpen(false);
   }
@@ -65,13 +84,14 @@ export function SettingsDialog() {
         <TooltipContent>{t("settings.title")}</TooltipContent>
       </Tooltip>
 
-      <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("settings.title")}</DialogTitle>
           <DialogDescription>{t("settings.relayHelp")}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3">
+        {/* Only the settings scroll: the title and the Save button stay in view in a small window. */}
+        <div className="-mx-4 space-y-3 overflow-y-auto px-4 py-0.5">
           <Label className="text-sm font-semibold">{t("settings.relay")}</Label>
           <RadioGroup value={mode} onValueChange={(v) => setMode(v as Mode)} className="gap-2">
             <Option value="default" title={t("settings.relayDefault")} text={t("settings.relayDefaultText")} />
@@ -102,6 +122,29 @@ export function SettingsDialog() {
           )}
 
           <p className="text-xs text-muted-foreground">{t("settings.relayOtherSide")}</p>
+
+          {trusted.length > 0 && (
+            <div className="space-y-1.5 border-t pt-3">
+              <Label className="text-sm font-semibold">{t("settings.trusted")}</Label>
+              <p className="text-xs text-muted-foreground">{t("settings.trustedText")}</p>
+              <ul className="space-y-1">
+                {trusted.map((relay) => (
+                  <li key={relay} className="flex items-center justify-between gap-2 rounded-md border px-2 py-1">
+                    <span className="font-mono text-xs break-all">{relay}</span>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("settings.trustedRemove", { relay })}
+                      onClick={() => setTrusted((list) => list.filter((r) => r !== relay))}
+                    >
+                      <X />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-3 border-t pt-3">
             <Label htmlFor="settings-on-close" className="text-sm font-semibold">
               {t("settings.onClose")}
@@ -118,7 +161,23 @@ export function SettingsDialog() {
             </Select>
           </div>
 
-          <p className="border-t pt-3 text-[11px] text-muted-foreground">{t("settings.credits")}</p>
+          <label className="flex cursor-pointer items-start gap-2 border-t pt-3">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-3.5 accent-primary"
+              checked={notify}
+              onChange={(e) => setNotifyState(e.target.checked)}
+            />
+            <span className="space-y-0.5">
+              <span className="block text-sm font-semibold">{t("settings.notify")}</span>
+              <span className="block text-xs text-muted-foreground">{t("settings.notifyText")}</span>
+            </span>
+          </label>
+
+          <div className="space-y-1 border-t pt-3 text-[11px] text-muted-foreground">
+            <p>Pinhole {version}</p>
+            <p>{t("settings.credits")}</p>
+          </div>
         </div>
 
         <DialogFooter>
