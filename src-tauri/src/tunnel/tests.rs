@@ -82,6 +82,72 @@ fn ticket_addr_hides_ips() {
     assert_eq!(public.relay_urls().count(), 1);
 }
 
+#[test]
+fn unknown_addresses_in_a_code() {
+    let id = SecretKey::from_bytes(&[7u8; 32]).public();
+    let n0: Vec<RelayUrl> = default_relay_mode().relay_map().urls();
+    let own = parse_relay("https://relay.example.com").unwrap();
+    let addr = |addrs: Vec<TransportAddr>| EndpointAddr::from_parts(id, addrs);
+
+    // n0's relays and trusted ones go through without asking.
+    assert!(unknown_addresses(&addr(vec![TransportAddr::Relay(n0[0].clone())]), &[]).is_empty());
+    assert!(
+        unknown_addresses(
+            &addr(vec![TransportAddr::Relay(own.clone())]),
+            std::slice::from_ref(&own)
+        )
+        .is_empty()
+    );
+
+    // Another relay, a look-alike of n0's, or an IP address must be confirmed.
+    let lookalike: RelayUrl = format!("{}evil.example/", n0[0].as_str().trim_end_matches('/'))
+        .parse()
+        .unwrap();
+    let lan: RelayUrl = "http://192.168.1.1/admin?reboot=1".parse().unwrap();
+    let ip: SocketAddr = "192.168.1.1:80".parse().unwrap();
+    let mut unknown = unknown_addresses(
+        &addr(vec![
+            TransportAddr::Relay(n0[0].clone()),
+            TransportAddr::Relay(own.clone()),
+            TransportAddr::Relay(lookalike.clone()),
+            TransportAddr::Relay(lan.clone()),
+            TransportAddr::Ip(ip),
+        ]),
+        &[],
+    );
+    unknown.sort();
+    let mut expected = [own.to_string(), lookalike.to_string(), lan.to_string(), ip.to_string()];
+    expected.sort();
+    assert_eq!(unknown, expected);
+    // An IP address can't be trusted for good.
+    assert_eq!(
+        unknown_addresses(&addr(vec![TransportAddr::Ip(ip)]), &[own]),
+        [ip.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn join_asks_before_contacting_an_unknown_relay() {
+    let code = sample_ticket().encode();
+    // Refused before anything is bound or contacted, with the addresses to show.
+    let err = join(&code, Some(1), None, &[], false, &[0u8; 32], &[])
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.kind, ErrorKind::UnknownRelay);
+    assert_eq!(
+        err.detail.as_deref(),
+        Some("https://relay.example.org./\n192.168.1.20:4242")
+    );
+    // Trusting the relay leaves the IP address to confirm.
+    let relay: RelayUrl = "https://relay.example.org./".parse().unwrap();
+    let err = join(&code, Some(1), None, &[relay], false, &[0u8; 32], &[])
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.detail.as_deref(), Some("192.168.1.20:4242"));
+}
+
 // --- UDP framing -------------------------------------------------------------
 
 /// Frames `payload`, then feeds the datagrams (in `order`) to a fresh reassembler.
@@ -644,7 +710,10 @@ fn joiner_key_is_stable_per_host() {
 async fn joining_a_joined_share_is_refused() {
     let code = sample_ticket().encode();
     let host = sample_ticket().addr.id;
-    let err = join(&code, Some(1), None, &[0u8; 32], &[host]).await.err().unwrap();
+    let err = join(&code, Some(1), None, &[], true, &[0u8; 32], &[host])
+        .await
+        .err()
+        .unwrap();
     assert_eq!(err.kind, ErrorKind::AlreadyJoined);
 }
 
@@ -857,9 +926,17 @@ async fn share_join_through_n0_relays() {
     let n0: Vec<RelayUrl> = RelayMode::Default.relay_map().urls();
     let other = n0.into_iter().find(|u| *u != host_relay).unwrap();
     // Any free local port: the service's own is taken on this machine.
-    let guest = join(&code, Some(free_tcp_port().await), Some(other.clone()), &[5u8; 32], &[])
-        .await
-        .unwrap();
+    let guest = join(
+        &code,
+        Some(free_tcp_port().await),
+        Some(other.clone()),
+        &[],
+        false,
+        &[5u8; 32],
+        &[],
+    )
+    .await
+    .unwrap();
     let other = Some(other.to_string());
     wait_for(&guest, "the joiner to connect from its own relay", |i| {
         i.phase == Phase::Connected && i.home_relay == other

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getRelay } from "@/lib/settings";
+import { getRelay, getTrustedRelays } from "@/lib/settings";
 
 /** "both": TCP and UDP on the same port number. */
 export type Proto = "tcp" | "udp" | "both";
@@ -38,6 +38,8 @@ export type SetupErrorKind =
   | "already_joined"
   | "port_in_use"
   | "port_denied"
+  /** `detail`: the addresses the code would contact, one per line. */
+  | "unknown_relay"
   | "relay_unreachable"
   | "network";
 
@@ -96,8 +98,9 @@ export const api = {
   // The relay setting applies to new tunnels; null means iroh's default relays.
   share: (proto: Proto, port: number, maxPeers: number) =>
     invoke<TunnelInfo>("share", { proto, port, maxPeers, relay: getRelay() }),
-  join: (ticket: string, localPort: number | null) =>
-    invoke<TunnelInfo>("join", { ticket, localPort, relay: getRelay() }),
+  /** `confirmed`: the user accepted the addresses of an `unknown_relay` error. */
+  join: (ticket: string, localPort: number | null, confirmed = false) =>
+    invoke<TunnelInfo>("join", { ticket, localPort, relay: getRelay(), trustedRelays: getTrustedRelays(), confirmed }),
   stop: (id: number) => invoke<void>("stop", { id }),
   /** Host: disconnects one joiner (`ConnInfo.remote_id`); `ban` refuses it until the share stops. */
   disconnect: (id: number, peer: string, ban: boolean) => invoke<void>("disconnect", { id, peer, ban }),

@@ -18,7 +18,7 @@ export function statusText(info: TunnelInfo, t: Translate): string {
   }
 }
 
-function isProblem(e: unknown): e is Problem<SetupErrorKind> {
+export function isProblem(e: unknown): e is Problem<SetupErrorKind> {
   return typeof e === "object" && e !== null && typeof (e as Problem).kind === "string";
 }
 

@@ -30,7 +30,7 @@ src/                     React UI
   api.ts                 mirrors the Rust commands and types (keep in sync with tunnel.rs)
   locales/en.json, fr.json   every user-facing string
   components/ui/         shadcn components (generated, edit sparingly)
-  demo.ts                sample data for screenshots
+  demo.ts                sample data and mocked commands for demo mode: update it when a command changes
 src-tauri/src/
   tunnel.rs              share, join, direct-only policy, errors, UDP framing
   tunnel/tests.rs        unit tests and loopback share/join tests
@@ -82,7 +82,7 @@ All of these, or the web view's call is silently refused:
 - React 19, Tailwind 4, shadcn (`radix-nova` style), `lucide-react` icons, `sonner` toasts. Import with the `@/` alias.
 - Every visible string goes through `t("key")`. `en.json` is the source of the key types; add the same keys to `fr.json`. Plurals use `_one` / `_other` suffixes, parameters `{name}`.
 - French texts use *tu*, preferably typographic apostrophes (’), and a space before `:` `?` `!`.
-- Keep the compact window (440 px wide) in mind: short button labels, wrapping footers.
+- Keep the compact window (440 px wide) in mind: short button labels, wrapping footers. Dialogs keep their title and buttons in view and scroll their content (see `SettingsDialog.tsx`).
 - `localStorage` keys are prefixed `pinhole.`.
 
 ## Testing
@@ -107,7 +107,7 @@ Pinhole's promise is direct-only, end-to-end encrypted forwarding to whoever hol
 
 - README: concise, each fact said once. Update *How it works*, *Security* or *Known limitations* when behavior changes.
 - Bundled assets (fonts, images) beyond code dependencies go in `THIRD_PARTY_NOTICES.md`.
-- The version lives in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Bump all three, once, in the release commit, not per feature.
+- The version lives in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Bump all three, once, in the release commit, not per feature. Settings shows it (`Pinhole x.y.z`), read from `package.json`: never hardcode it in the UI.
 
 ## Commits and pull requests
 

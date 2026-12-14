@@ -149,6 +149,9 @@ pub enum ErrorKind {
     AlreadyJoined,
     PortInUse,
     PortDenied,
+    /// The code leads to addresses other than n0's relays or the joiner's own (`detail`:
+    /// one per line). Joining goes on once the user confirms them.
+    UnknownRelay,
     RelayUnreachable,
     Network,
     // A connection attempt that failed (joiner: why it gave up or retries; host: the last attempt).
@@ -227,6 +230,24 @@ impl Ticket {
         }
         Ok(ticket)
     }
+}
+
+/// What a code would make the joiner contact, besides n0's relays and the `trusted`
+/// ones: a relay the host chose in its settings, or anything put in a hand-made code,
+/// such as a device on the joiner's network. A code made by Pinhole holds a relay URL
+/// only; IP addresses are listed too, and can't be trusted for good.
+fn unknown_addresses(addr: &EndpointAddr, trusted: &[RelayUrl]) -> Vec<String> {
+    let n0: Vec<RelayUrl> = default_relay_mode().relay_map().urls();
+    addr.addrs
+        .iter()
+        .filter_map(|a| match a {
+            TransportAddr::Relay(url) if n0.contains(url) || trusted.contains(url) => None,
+            TransportAddr::Relay(url) => Some(url.to_string()),
+            TransportAddr::Ip(ip) => Some(ip.to_string()),
+            // Pinhole's endpoints have no custom transport: nothing would be contacted.
+            _ => None,
+        })
+        .collect()
 }
 
 /// The address put in the share code: the relay URL alone, so the code doesn't reveal
@@ -1064,12 +1085,16 @@ fn reserve(proto: Proto, port: u16) -> Result<Vec<Socket>, Problem> {
 /// Connect to a shared port and expose it on `127.0.0.1:local_port`
 /// (defaults to the host's port number). The host's relay comes from the ticket;
 /// `relay` is only this side's own home relay.
+/// `trusted`: relays the user already accepted for good (own relay aside).
+/// `confirmed`: the user accepted the addresses an `UnknownRelay` problem listed.
 /// `identity`: this installation's secret, from which the joiner's key is derived (see
 /// `joiner_key`). `joined`: the hosts other tunnels are joined to (`Tunnel::host`).
 pub async fn join(
     ticket: &str,
     local_port: Option<u16>,
     relay: Option<RelayUrl>,
+    trusted: &[RelayUrl],
+    confirmed: bool,
     identity: &[u8; 32],
     joined: &[EndpointId],
 ) -> Result<Tunnel, Problem> {
@@ -1077,6 +1102,11 @@ pub async fn join(
     // Both would use the same key, and each would take the other's place in turn.
     if joined.contains(&ticket.addr.id) {
         return Err(Problem::new(ErrorKind::AlreadyJoined));
+    }
+    let trusted: Vec<RelayUrl> = relay.iter().chain(trusted).cloned().collect();
+    let unknown = unknown_addresses(&ticket.addr, &trusted);
+    if !confirmed && !unknown.is_empty() {
+        return Err(Problem::with(ErrorKind::UnknownRelay, unknown.join("\n")));
     }
     let port = local_port.unwrap_or(ticket.port);
     check_port(port)?;

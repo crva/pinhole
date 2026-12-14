@@ -49,6 +49,9 @@ impl AppState {
     }
 }
 
+/// More trusted relays than anyone would accept by hand: the rest are ignored.
+const MAX_TRUSTED_RELAYS: usize = 256;
+
 // Inputs (ports, share code, relay URL) are validated in `tunnel`.
 // Errors reach the web view as `Problem`s ({ kind, detail }) that the UI translates.
 
@@ -94,10 +97,30 @@ async fn join(
     ticket: String,
     local_port: Option<u16>,
     relay: Option<String>,
+    // Relays the user chose not to be asked about again (see `unknown_relay`).
+    trusted_relays: Option<Vec<String>>,
+    // Set once the user accepted the addresses of an `unknown_relay` error.
+    confirmed: Option<bool>,
 ) -> Result<TunnelInfo, Problem> {
     let joined: Vec<_> = state.tunnels().values().filter_map(Tunnel::host).collect();
     let relay = relay_of(relay.as_deref())?;
-    let tunnel = tunnel::join(&ticket, local_port, relay, state.identity(), &joined).await?;
+    // Exact URLs from earlier codes; anything that doesn't parse is just not trusted.
+    let trusted: Vec<iroh::RelayUrl> = trusted_relays
+        .unwrap_or_default()
+        .iter()
+        .take(MAX_TRUSTED_RELAYS)
+        .filter_map(|url| url.parse().ok())
+        .collect();
+    let tunnel = tunnel::join(
+        &ticket,
+        local_port,
+        relay,
+        &trusted,
+        confirmed.unwrap_or(false),
+        state.identity(),
+        &joined,
+    )
+    .await?;
     Ok(state.insert(state.new_id(), tunnel))
 }
 

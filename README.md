@@ -23,7 +23,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - **Dropped connections** are retried automatically for 5 minutes. When a connection fails, the card says why and what to try.
 - **Closing the window** asks whether to keep running in the system tray or quit (which stops every tunnel). Right-click the tray icon to quit later. The choice can be remembered (⚙ *Settings*).
 - **Notifications**: the host gets a system notification when a joiner connects, leaves, or is turned away because the share is full, unless Pinhole's window has the focus. Repeats on the same share are grouped, one notification a minute at most for each kind. They can be turned off in ⚙ *Settings*.
-- **Your own relay** (optional): ⚙ *Settings* → *My own relay*, e.g. `https://relay.example.com`. The share code carries the host's relay, so both sides don't need the same setting.
+- **Your own relay** (optional): ⚙ *Settings* → *My own relay*, e.g. `https://relay.example.com`. The share code carries the host's relay, so both sides don't need the same setting. A joiner is asked to confirm a relay that isn't n0's the first time.
 
 <p align="center">
   <picture>
@@ -49,8 +49,9 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - Only the code's holder can connect: the host's key pins the encrypted connection (the relay can't read or impersonate it) and the token gates every forwarded byte.
 - The joiner listens on `127.0.0.1` only; the host only forwards to its own loopback.
 - No port is opened on the router: iroh's automatic port mapping (UPnP, NAT-PMP, PCP) is turned off on both sides, so a running Pinhole doesn't make the PC reachable from the internet. Hole punching needs no help from the router.
+- Before connecting, the joiner confirms any address in the code other than n0's relays, its own relay or a relay it trusted earlier. It's usually the host's own relay, but a hand-made code could point anywhere, such as a device on the joiner's network. *Don't ask again* adds the relay to a trusted list, which ⚙ *Settings* shows and lets you edit; raw IP addresses (never in a code made by Pinhole) are always confirmed.
 - Per share: 8 connections in setup, 128 TCP connections and 64 UDP flows per joiner.
-- The web view is locked down: a strict Content Security Policy (bundled code only, no remote content, no `eval`) and a Tauri capability limited to the app's own commands, its window size and showing notifications. Inputs are validated again in Rust, and text from the other side is never displayed.
+- The web view is locked down: a strict Content Security Policy (bundled code only, no remote content, no `eval`) and a Tauri capability limited to the app's own commands and its window size and showing notifications. Inputs are validated again in Rust, and text from the other side is never displayed, except the addresses in a share code, shown as plain text when they need confirming (see above).
 
 ## Known limitations
 
