@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1336" width="1200" height="1336" role="img" aria-labelledby="title desc">
+  <title id="title">How Pinhole works, in six scenes</title>
+  <desc id="desc">Six panels, each showing the host PC, the relay and the joiner PC. 1: the host makes a share code and you send it yourself; the relay is not involved. 2: the joiner asks the relay to reach the host’s key, and they make an encrypted handshake through it. 3: the joiner sends a proof of the code through the relay; the host checks it and closes the connection if it is wrong or missing after 5 s. 4: they trade IP addresses through the relay and punch a direct path. 5: over the direct path the host gives the joiner a place, and the relay stays on standby. 6: TCP connections and UDP packets are forwarded directly between 127.0.0.1 on the host and localhost on the joiner; a connection moved to the relay is closed.</desc>
+  <style>
+    svg {
+      --bg: #ffffff; --fg: #0f172a; --muted: #5b6472; --line: #cbd5e1; --band: #f6f7f9;
+      --card: #ffffff; --border: #e2e8f0; --direct: #16a34a; --direct-bg: #eaf7ef;
+      --relay: #808a99; --oob: #7c3aed; --oob-bg: #f4effe; --warn: #dc2626; --warn-bg: #fdecec;
+      font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0d1117; --fg: #e6edf3; --muted: #9aa4b1; --line: #30363d; --band: #161b22;
+        --card: #0d1117; --border: #30363d; --direct: #3fb950; --direct-bg: #11261a;
+        --relay: #8b949e; --oob: #a78bfa; --oob-bg: #211a37; --warn: #f85149; --warn-bg: #2d1416;
+      }
+    }
+    .bg { fill: var(--bg); }
+    .band { fill: var(--band); }
+    .card { fill: var(--card); stroke: var(--border); stroke-width: 1; }
+    .h1 { fill: var(--fg); font-size: 28px; font-weight: 700; }
+    .sub { fill: var(--muted); font-size: 15px; }
+    .step-t { fill: var(--fg); font-size: 17px; font-weight: 700; }
+    .step-s { fill: var(--muted); font-size: 13.5px; }
+    .badge { fill: var(--fg); }
+    .badge-n { fill: var(--bg); font-size: 13px; font-weight: 700; }
+    .t { fill: var(--fg); font-size: 13.5px; }
+    .b { fill: var(--fg); font-size: 14px; font-weight: 600; }
+    .m { fill: var(--muted); font-size: 12.5px; }
+    .pc-t { fill: var(--fg); font-size: 12.5px; font-weight: 700; letter-spacing: .08em; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+    .screen { fill: var(--card); stroke: var(--fg); stroke-width: 2; }
+    .stand { stroke: var(--fg); stroke-width: 2; stroke-linecap: round; fill: none; }
+    .cloud { fill: var(--card); stroke: var(--relay); stroke-width: 2; }
+    .cloud-t { fill: var(--relay); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+    .dim { opacity: .35; }
+    .a-direct { stroke: var(--direct); stroke-width: 4; fill: none; stroke-linecap: round; }
+    .a-relay { stroke: var(--relay); stroke-width: 2; stroke-dasharray: 7 5; fill: none; }
+    .a-oob { stroke: var(--oob); stroke-width: 2; stroke-dasharray: 7 5; fill: none; }
+    .f-direct { fill: var(--direct); }
+    .f-relay { fill: var(--relay); }
+    .f-oob { fill: var(--oob); }
+    .chip-relay { fill: var(--card); stroke: var(--relay); stroke-width: 1.5; }
+    .chip-oob { fill: var(--oob-bg); stroke: var(--oob); stroke-width: 1.5; }
+    .chip-direct { fill: var(--direct-bg); stroke: var(--direct); stroke-width: 1.5; }
+    .chip-warn { fill: var(--warn-bg); stroke: var(--warn); stroke-width: 1.5; }
+    .c-direct { fill: var(--direct); }
+    .c-oob { fill: var(--oob); }
+    .c-relay { fill: var(--relay); }
+    .c-warn { fill: var(--warn); }
+  </style>
+  <defs>
+    <marker id="m-direct" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="3.6" markerHeight="3.6" orient="auto-start-reverse"><path class="f-direct" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="m-relay" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="f-relay" d="M0,0 L10,5 L0,10 z"/></marker>
+    <marker id="m-oob" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="f-oob" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <rect class="bg" width="1200" height="1336"/>
+
+    <text class="h1" x="40" y="56">How Pinhole works</text>
+    <text class="sub" x="40" y="84">The relay only introduces the two PCs. Your data flows directly, end-to-end encrypted.</text>
+  <g transform="translate(905 34)">
+    <line class="a-direct" x1="0" y1="0" x2="44" y2="0"/>
+    <text class="m" x="56" y="4.5">direct path (P2P)</text>
+    <line class="a-relay" x1="0" y1="22" x2="44" y2="22"/>
+    <text class="m" x="56" y="26.5">through the relay (encrypted)</text>
+    <line class="a-oob" x1="0" y1="44" x2="44" y2="44"/>
+    <text class="m" x="56" y="48.5">sent by you (chat, SMS…)</text>
+  </g>
+
+  <g transform="translate(40 136)">
+    <rect class="band" width="550" height="330" rx="14"/>
+    <circle class="badge" cx="30" cy="32" r="13"/>
+    <text class="badge-n" x="30" y="36.5" text-anchor="middle">1</text>
+    <text class="step-t" x="54" y="38">Share code</text>
+    <text class="step-s" x="24" y="64">Made on the host. Nothing goes over the network.</text>
+    <g class="dim" transform="translate(275 112)">
+      <path class="cloud" d="M-52 18 a17 17 0 0 1 2 -34 a26 26 0 0 1 48 -12 a21 21 0 0 1 38 10 a18 18 0 0 1 16 36 z"/>
+    <text class="cloud-t" x="0" y="8" text-anchor="middle">RELAY</text>
+    </g>
+    <text class="m" x="275" y="154" text-anchor="middle">not involved</text>
+    <rect class="screen" x="59" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M95 220 v10 M79 230 h32"/>
+    <text class="pc-t" x="95" y="252" text-anchor="middle">HOST</text>
+    <rect class="screen" x="419" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M455 220 v10 M439 230 h32"/>
+    <text class="pc-t" x="455" y="252" text-anchor="middle">JOINER</text>
+    <line class="a-oob" x1="139" y1="200" x2="411" y2="200" marker-end="url(#m-oob)"/>
+    <rect class="chip-oob" x="230" y="186" width="90" height="28" rx="14"/>
+    <text class="t mono" x="275" y="205" text-anchor="middle">ph1_…</text>
+    <text class="m c-oob" x="275" y="234" text-anchor="middle">you send it yourself: chat, SMS…</text>
+    <text class="t" x="24" y="298">Inside: the host’s key, its relay, TCP / UDP / both, the port and a</text>
+    <text class="t" x="24" y="317">secret token. No IP address. Every share gets a new key and token.</text>
+  </g>
+
+  <g transform="translate(610 136)">
+    <rect class="band" width="550" height="330" rx="14"/>
+    <circle class="badge" cx="30" cy="32" r="13"/>
+    <text class="badge-n" x="30" y="36.5" text-anchor="middle">2</text>
+    <text class="step-t" x="54" y="38">Meet through the relay</text>
+    <text class="step-s" x="24" y="64">The joiner knows the host’s key, not its address.</text>
+    <g transform="translate(275 112)">
+      <path class="cloud" d="M-52 18 a17 17 0 0 1 2 -34 a26 26 0 0 1 48 -12 a21 21 0 0 1 38 10 a18 18 0 0 1 16 36 z"/>
+    <text class="cloud-t" x="0" y="8" text-anchor="middle">RELAY</text>
+    </g>
+    <rect class="screen" x="59" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M95 220 v10 M79 230 h32"/>
+    <text class="pc-t" x="95" y="252" text-anchor="middle">HOST</text>
+    <rect class="screen" x="419" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M455 220 v10 M439 230 h32"/>
+    <text class="pc-t" x="455" y="252" text-anchor="middle">JOINER</text>
+    <line class="a-relay" x1="433" y1="164" x2="327" y2="124" marker-end="url(#m-relay)"/>
+    <line class="a-relay" x1="225" y1="124" x2="117" y2="164" marker-end="url(#m-relay)"/>
+    <text class="m" x="453" y="108" text-anchor="middle">“connect me</text>
+    <text class="m" x="453" y="124" text-anchor="middle">to key X”</text>
+    <rect class="chip-relay" x="191" y="182" width="168" height="28" rx="14"/>
+    <text class="t" x="275" y="201" text-anchor="middle">encrypted handshake</text>
+    <text class="t" x="24" y="298">The host proves it owns the key from the code. The relay passes</text>
+    <text class="t" x="24" y="317">sealed packets along: it can’t read them or pretend to be the host.</text>
+  </g>
+
+  <g transform="translate(40 486)">
+    <rect class="band" width="550" height="330" rx="14"/>
+    <circle class="badge" cx="30" cy="32" r="13"/>
+    <text class="badge-n" x="30" y="36.5" text-anchor="middle">3</text>
+    <text class="step-t" x="54" y="38">Proof of the code</text>
+    <text class="step-s" x="24" y="64">Checked by the host, not by the relay.</text>
+    <g transform="translate(275 112)">
+      <path class="cloud" d="M-52 18 a17 17 0 0 1 2 -34 a26 26 0 0 1 48 -12 a21 21 0 0 1 38 10 a18 18 0 0 1 16 36 z"/>
+    <text class="cloud-t" x="0" y="8" text-anchor="middle">RELAY</text>
+    </g>
+    <rect class="screen" x="59" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M95 220 v10 M79 230 h32"/>
+    <text class="pc-t" x="95" y="252" text-anchor="middle">HOST</text>
+    <rect class="screen" x="419" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M455 220 v10 M439 230 h32"/>
+    <text class="pc-t" x="455" y="252" text-anchor="middle">JOINER</text>
+    <line class="a-relay" x1="433" y1="164" x2="327" y2="124" marker-end="url(#m-relay)"/>
+    <line class="a-relay" x1="225" y1="124" x2="117" y2="164" marker-end="url(#m-relay)"/>
+    <rect class="chip-oob" x="348" y="130.0" width="64" height="28" rx="14"/>
+    <text class="b" x="380.0" y="149.0" text-anchor="middle">proof</text>
+    <rect class="chip-direct" x="191" y="176" width="168" height="28" rx="14"/>
+    <text class="b" x="275" y="195" text-anchor="middle">✓ right: continue</text>
+    <rect class="chip-warn" x="150" y="212" width="250" height="28" rx="14"/>
+    <text class="b" x="275" y="231" text-anchor="middle">✗ wrong, or none in 5 s: closed</text>
+    <text class="t" x="24" y="298">A hash of the token and of this connection’s secret: useless on any</text>
+    <text class="t" x="24" y="317">other connection. The token itself never leaves the PC.</text>
+  </g>
+
+  <g transform="translate(610 486)">
+    <rect class="band" width="550" height="330" rx="14"/>
+    <circle class="badge" cx="30" cy="32" r="13"/>
+    <text class="badge-n" x="30" y="36.5" text-anchor="middle">4</text>
+    <text class="step-t" x="54" y="38">Hole punching</text>
+    <text class="step-s" x="24" y="64">Each side learns where to aim, then they meet.</text>
+    <g transform="translate(275 112)">
+      <path class="cloud" d="M-52 18 a17 17 0 0 1 2 -34 a26 26 0 0 1 48 -12 a21 21 0 0 1 38 10 a18 18 0 0 1 16 36 z"/>
+    <text class="cloud-t" x="0" y="8" text-anchor="middle">RELAY</text>
+    </g>
+    <rect class="screen" x="59" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M95 220 v10 M79 230 h32"/>
+    <text class="pc-t" x="95" y="252" text-anchor="middle">HOST</text>
+    <rect class="screen" x="419" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M455 220 v10 M439 230 h32"/>
+    <text class="pc-t" x="455" y="252" text-anchor="middle">JOINER</text>
+    <line class="a-relay" x1="433" y1="164" x2="327" y2="124" marker-start="url(#m-relay)" marker-end="url(#m-relay)"/>
+    <line class="a-relay" x1="225" y1="124" x2="117" y2="164" marker-start="url(#m-relay)" marker-end="url(#m-relay)"/>
+    <text class="m" x="275" y="154" text-anchor="middle">IP addresses, both ways</text>
+    <line class="a-direct" x1="139" y1="204" x2="257" y2="204" marker-end="url(#m-direct)"/>
+    <line class="a-direct" x1="411" y1="204" x2="293" y2="204" marker-end="url(#m-direct)"/>
+    <text class="m c-direct" x="275" y="234" text-anchor="middle">both send at once: their routers open</text>
+    <text class="t" x="24" y="298">The addresses travel encrypted. No direct path within 20 s: the</text>
+    <text class="t" x="24" y="317">attempt fails. Pinhole never falls back on the relay.</text>
+  </g>
+
+  <g transform="translate(40 836)">
+    <rect class="band" width="550" height="330" rx="14"/>
+    <circle class="badge" cx="30" cy="32" r="13"/>
+    <text class="badge-n" x="30" y="36.5" text-anchor="middle">5</text>
+    <text class="step-t" x="54" y="38">Direct path</text>
+    <text class="step-s" x="24" y="64">From here on, the relay carries nothing.</text>
+    <g class="dim" transform="translate(275 112)">
+      <path class="cloud" d="M-52 18 a17 17 0 0 1 2 -34 a26 26 0 0 1 48 -12 a21 21 0 0 1 38 10 a18 18 0 0 1 16 36 z"/>
+    <text class="cloud-t" x="0" y="8" text-anchor="middle">RELAY</text>
+    </g>
+    <text class="m" x="275" y="154" text-anchor="middle">standby: keepalives only</text>
+    <rect class="screen" x="59" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M95 220 v10 M79 230 h32"/>
+    <text class="pc-t" x="95" y="252" text-anchor="middle">HOST</text>
+    <rect class="screen" x="419" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M455 220 v10 M439 230 h32"/>
+    <text class="pc-t" x="455" y="252" text-anchor="middle">JOINER</text>
+    <line class="a-direct" x1="139" y1="200" x2="411" y2="200" marker-start="url(#m-direct)" marker-end="url(#m-direct)"/>
+    <rect class="chip-direct" x="165" y="186" width="220" height="28" rx="14"/>
+    <text class="b" x="275" y="205" text-anchor="middle">your place, or “share full”</text>
+    <text class="t" x="24" y="298">The host gives the joiner a place, up to its limit. A joiner that</text>
+    <text class="t" x="24" y="317">reconnects gets its own place back. A banned one never gets here.</text>
+  </g>
+
+  <g transform="translate(610 836)">
+    <rect class="band" width="550" height="330" rx="14"/>
+    <circle class="badge" cx="30" cy="32" r="13"/>
+    <text class="badge-n" x="30" y="36.5" text-anchor="middle">6</text>
+    <text class="step-t" x="54" y="38">Forwarding</text>
+    <text class="step-s" x="24" y="64">Your app talks to localhost, Pinhole carries it.</text>
+    <g class="dim" transform="translate(275 112)">
+      <path class="cloud" d="M-52 18 a17 17 0 0 1 2 -34 a26 26 0 0 1 48 -12 a21 21 0 0 1 38 10 a18 18 0 0 1 16 36 z"/>
+    <text class="cloud-t" x="0" y="8" text-anchor="middle">RELAY</text>
+    </g>
+    <text class="m c-warn" x="275" y="154" text-anchor="middle">moved to the relay? closed at once</text>
+    <rect class="screen" x="59" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M95 220 v10 M79 230 h32"/>
+    <text class="pc-t" x="95" y="252" text-anchor="middle">HOST</text>
+    <text class="m mono" x="95" y="270" text-anchor="middle">127.0.0.1:8080</text>
+    <rect class="screen" x="419" y="172" width="72" height="48" rx="6"/>
+    <path class="stand" d="M455 220 v10 M439 230 h32"/>
+    <text class="pc-t" x="455" y="252" text-anchor="middle">JOINER</text>
+    <text class="m mono" x="455" y="270" text-anchor="middle">localhost:8080</text>
+    <line class="a-direct" x1="139" y1="200" x2="411" y2="200" marker-start="url(#m-direct)" marker-end="url(#m-direct)"/>
+    <text class="m" x="275" y="190" text-anchor="middle">TCP: connection → QUIC stream</text>
+    <text class="m" x="275" y="222" text-anchor="middle">UDP: packet → QUIC datagrams</text>
+    <text class="t" x="24" y="298">Big UDP packets are split and rebuilt. The host only forwards to its</text>
+    <text class="t" x="24" y="317">own loopback, the joiner only listens on 127.0.0.1.</text>
+  </g>
+
+  <g transform="translate(40 1186)">
+    <rect class="card" width="550" height="130" rx="12"/>
+    <text class="b" x="24" y="32">The relay sees</text>
+    <text class="t" x="24" y="58">• both keys and both IP addresses</text>
+    <text class="t" x="24" y="80">• packet sizes and timing</text>
+    <text class="t" x="24" y="102">• ~50 KB to connect, then tiny keepalives</text>
+    <text class="b" x="300" y="32">The relay never sees</text>
+    <text class="t" x="300" y="58">• the code or the token</text>
+    <text class="t" x="300" y="80">• your data</text>
+    <text class="t" x="300" y="102">• anything it could decrypt</text>
+  </g>
+  <g transform="translate(610 1186)">
+    <rect class="card" width="550" height="130" rx="12"/>
+    <text class="b" x="24" y="32">Built-in limits</text>
+    <text class="t" x="24" y="58">• 1 joiner by default (up to 16), kick or ban from Details</text>
+    <text class="t" x="24" y="80">• 8 connections in setup, one per source, 5 s to prove the code</text>
+    <text class="t" x="24" y="102">• stopping the share kills the code</text>
+  </g>
+</svg>

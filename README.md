@@ -36,6 +36,8 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 
 ![How Pinhole works: share code, introduction through the relay, direct path, proof of the code, forwarding](docs/how-it-works.svg)
 
+A simpler version, in six scenes: [docs/how-it-works-scenes.svg](docs/how-it-works-scenes.svg).
+
 - **The share code** holds the host's public key, its relay URL, the protocol (TCP, UDP, or both on the same port), the port and a 16-byte secret token. No IP address: if no relay is reachable, sharing fails instead. Each share gets a new key and token, so stopping it kills the code.
 - **Proof of the code**: as soon as it connects, through the relay, the joiner sends a proof made from the token and this connection's encryption secret. It reveals nothing about the token and is useless on any other connection. The host drops a connection without a valid proof within 5 s. The token itself is never sent.
 - **Direct only**: the relay just introduces the two PCs. Apart from the proof, nothing is sent until hole punching opens a direct path (20 s at most). The host then gives the joiner a place or answers that the share is full; a joiner that reconnects keeps its place. If iroh later moves the connection to the relay, it is closed and the joiner reconnects.
