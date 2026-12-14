@@ -61,7 +61,7 @@ function sampleTunnels(count: number) {
         ...base,
         id: 1,
         role: "share",
-        proto: "tcp",
+        proto: "both",
         port: 25565,
         ticket: TICKET,
         phase: "connected",
@@ -125,7 +125,7 @@ export function installDemo() {
   // Settings the providers read on start: theme, language, the share form's last port.
   localStorage.setItem("theme", params.get("theme") === "dark" ? "dark" : "light");
   localStorage.setItem("pinhole.lang", params.get("lang") ?? "en");
-  localStorage.setItem("pinhole.lastShare", JSON.stringify({ proto: "tcp", port: 25565 }));
+  localStorage.setItem("pinhole.lastShare", JSON.stringify({ proto: "both", port: 25565 }));
 
   const list = sampleTunnels(view === "details" ? 1 : 2);
   Object.assign(window, {

@@ -7,7 +7,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/details-dark.png">
-    <img src="docs/screenshots/details-light.png" width="820" alt="Pinhole sharing a game server on TCP port 25565: one joiner connected over a direct P2P path, with the details panel showing live traffic">
+    <img src="docs/screenshots/details-light.png" width="820" alt="Pinhole sharing a game server on TCP and UDP port 25565: one joiner connected over a direct P2P path, with the details panel showing live traffic">
   </picture>
 </p>
 
