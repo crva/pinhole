@@ -446,6 +446,66 @@ async fn port_used_by_another_program_is_reported() {
     }
 }
 
+/// Windows only: Linux refuses these later binds by itself, macOS is untested.
+#[cfg(windows)]
+#[tokio::test]
+async fn program_started_after_joining_cant_take_the_port() {
+    for proto in [Proto::Tcp, Proto::Udp] {
+        let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let local = Local::bind(proto, port).await.unwrap();
+        for (ip, only_v6) in OTHER_ADDRESSES {
+            let addr = SocketAddr::new(ip, port);
+            let later = Socket::new(Domain::for_address(addr), socket_type(proto), None).and_then(|socket| {
+                if let Some(only_v6) = only_v6 {
+                    socket.set_only_v6(only_v6)?;
+                }
+                socket.bind(&addr.into())
+            });
+            // No IPv6 on this machine is fine; anything else must be "in use".
+            if let Err(e) = &later
+                && ip.is_ipv6()
+                && e.kind() == io::ErrorKind::AddrNotAvailable
+            {
+                continue;
+            }
+            assert_eq!(
+                later.err().map(|e| e.kind()),
+                Some(io::ErrorKind::AddrInUse),
+                "{proto:?} port taken on {ip} (IPv6 only: {only_v6:?}) after joining"
+            );
+        }
+
+        // Loopback traffic still reaches the joiner.
+        match &local.socket {
+            LocalSocket::Tcp(listener) => {
+                let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            LocalSocket::Udp(sock) => {
+                let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                client.send_to(b"x", (Ipv4Addr::LOCALHOST, port)).await.unwrap();
+                let mut buf = [0u8; 8];
+                tokio::time::timeout(Duration::from_secs(5), sock.recv_from(&mut buf))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+
+        // Stopping releases the port on every address.
+        drop(local);
+        Local::bind(proto, port).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn tcp_service_on_ipv6_loopback_only() {
     // Machines without IPv6 loopback can't run this one.

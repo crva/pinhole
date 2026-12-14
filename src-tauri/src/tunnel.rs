@@ -754,7 +754,14 @@ async fn udp_flow(conn: Connection, sock: UdpSocket, id: u32, mut outbound: mpsc
 // Joiner side
 // ---------------------------------------------------------------------------
 
-enum Local {
+/// The joiner's local port.
+struct Local {
+    socket: LocalSocket,
+    /// Windows: the port held on every other address while the tunnel runs (see `reserve_port`).
+    _reserved: Vec<Socket>,
+}
+
+enum LocalSocket {
     Tcp(TcpListener),
     Udp(UdpSocket),
 }
@@ -768,29 +775,36 @@ impl Local {
             io::ErrorKind::PermissionDenied => Problem::with(ErrorKind::PortDenied, port),
             _ => Problem::with(ErrorKind::Network, e),
         };
-        if port != 0 {
-            check_port_free(proto, port).map_err(problem)?;
-        }
-        let bind_addr = (Ipv4Addr::LOCALHOST, port);
-        let bound = match proto {
-            Proto::Tcp => TcpListener::bind(bind_addr).await.map(Local::Tcp),
-            Proto::Udp => UdpSocket::bind(bind_addr).await.map(Local::Udp),
+        let reserved = if port == 0 {
+            Vec::new()
+        } else {
+            reserve_port(proto, port).map_err(problem)?
         };
-        bound.map_err(problem)
+        let bind_addr = (Ipv4Addr::LOCALHOST, port);
+        let socket = match proto {
+            Proto::Tcp => TcpListener::bind(bind_addr).await.map(LocalSocket::Tcp),
+            Proto::Udp => UdpSocket::bind(bind_addr).await.map(LocalSocket::Udp),
+        }
+        .map_err(problem)?;
+        Ok(Local {
+            socket,
+            _reserved: reserved,
+        })
     }
 
     fn port(&self) -> io::Result<u16> {
-        Ok(match self {
-            Local::Tcp(l) => l.local_addr()?.port(),
-            Local::Udp(s) => s.local_addr()?.port(),
+        Ok(match &self.socket {
+            LocalSocket::Tcp(l) => l.local_addr()?.port(),
+            LocalSocket::Udp(s) => s.local_addr()?.port(),
         })
     }
 }
 
-/// Where another program may already use the port, each with the IPv6 mode to bind in.
-/// Windows (and the BSD rules macOS follows) let us bind `127.0.0.1` next to a program
-/// listening on all addresses, then send us its loopback connections; a program on
-/// IPv6 only would still answer `localhost:port` in place of the tunnel.
+/// Where another program may use the port, each with the IPv6 mode to bind in.
+/// Windows (and the BSD rules macOS follows) let a `127.0.0.1` bind succeed next to a
+/// program listening on all addresses, and the loopback connections then go to the
+/// `127.0.0.1` socket, whichever came first. A program on IPv6 only would still answer
+/// `localhost:port` in place of the tunnel.
 const OTHER_ADDRESSES: [(IpAddr, Option<bool>); 4] = [
     (IpAddr::V4(Ipv4Addr::UNSPECIFIED), None),
     // Dual-stack, the default of Node, Java and .NET servers.
@@ -799,10 +813,17 @@ const OTHER_ADDRESSES: [(IpAddr, Option<bool>); 4] = [
     (IpAddr::V6(Ipv6Addr::LOCALHOST), None),
 ];
 
-/// Fails when another program uses `port` on any of `OTHER_ADDRESSES`: binding each one,
-/// then releasing it, finds it. A machine without IPv6 just skips those. Binding without
-/// listening brings up no firewall prompt.
-fn check_port_free(proto: Proto, port: u16) -> io::Result<()> {
+/// Binds `port` on each of `OTHER_ADDRESSES`, and fails if another program uses it on one.
+/// A machine without IPv6 just skips those.
+///
+/// On Windows the sockets are returned, to be held as long as the tunnel runs: a
+/// program started later on the port then fails with "address in use", as it would on
+/// Linux, instead of losing its loopback connections to the tunnel. They are bound but
+/// never listened on or read, so no firewall prompt comes up and no connection is
+/// accepted. Elsewhere they are released at once: Linux already refuses those later
+/// binds, and the held sockets would block our own `127.0.0.1` UDP bind there.
+fn reserve_port(proto: Proto, port: u16) -> io::Result<Vec<Socket>> {
+    let mut held = Vec::new();
     for (ip, only_v6) in OTHER_ADDRESSES {
         let addr = SocketAddr::new(ip, port);
         let probe = Socket::new(Domain::for_address(addr), socket_type(proto), None).and_then(|socket| {
@@ -815,15 +836,18 @@ fn check_port_free(proto: Proto, port: u16) -> io::Result<()> {
             if proto == Proto::Tcp {
                 socket.set_reuse_address(true)?;
             }
-            socket.bind(&addr.into())
+            socket.bind(&addr.into())?;
+            Ok(socket)
         });
-        if let Err(e) = probe
-            && matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
-        {
-            return Err(e);
+        match probe {
+            Ok(socket) => held.push(socket),
+            Err(e) if matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) => {
+                return Err(e);
+            }
+            Err(_) => {}
         }
     }
-    Ok(())
+    if cfg!(windows) { Ok(held) } else { Ok(Vec::new()) }
 }
 
 fn socket_type(proto: Proto) -> Type {
@@ -882,9 +906,9 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
             Ok(conn) => {
                 shared.add_conn(conn.clone());
                 shared.update(Phase::Connected, None);
-                match &local {
-                    Local::Tcp(listener) => client_tcp(&conn, listener, &cancel).await,
-                    Local::Udp(sock) => client_udp(&conn, sock).await,
+                match &local.socket {
+                    LocalSocket::Tcp(listener) => client_tcp(&conn, listener, &cancel).await,
+                    LocalSocket::Udp(sock) => client_udp(&conn, sock).await,
                 }
                 lost_since = Some(Instant::now());
                 delay = RECONNECT_DELAY;
