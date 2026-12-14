@@ -109,6 +109,16 @@ Pinhole's promise is direct-only, end-to-end encrypted forwarding to whoever hol
 - Bundled assets (fonts, images) beyond code dependencies go in `THIRD_PARTY_NOTICES.md`.
 - The version lives in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. Bump all three, once, in the release commit, not per feature. Settings shows it (`Pinhole x.y.z`), read from `package.json`: never hardcode it in the UI.
 
+### Releasing
+
+1. Merge the open pull requests into a branch named after the version (`0.3.0`), resolving conflicts there, then add the version bump commit.
+2. Open a *Release x.y.z* pull request to `main`. Before merging it, retarget stacked pull requests (those based on another PR's branch) to `main`: GitHub marks a PR merged only when its commits land in its own base, otherwise it ends up *Closed*.
+3. Merge with a **merge commit**, never squash or rebase, so every included PR shows as merged and its issues close. Then delete the merged branches.
+4. `npm run tauri build` (npm, not pnpm). The release has three assets: `Pinhole_x.y.z_x64-setup.exe` (`bundle/nsis`), `Pinhole_x.y.z_x64_en-US.msi` (`bundle/msi`) and `Pinhole_x.y.z_x64_portable.exe`, a copy of `target/release/pinhole.exe`.
+5. Create the GitHub release as a **draft**, tag `vx.y.z` targeting the exact commit the installers were built from. The maintainer checks it and publishes it.
+
+Release notes follow the earlier ones: one intro line ending *Windows only.*, **What's new**, a **Security and privacy** section if any, **Both sides must update** when `ALPN` changes, **Download** (installer recommended; the portable exe has no notifications), the SmartScreen note (*More info → Run anyway*) and a README link.
+
 ## Commits and pull requests
 
 - One feature or fix per branch (`feat/…`, `fix/…`) and per pull request, linked to its issue (`Closes #N`).
