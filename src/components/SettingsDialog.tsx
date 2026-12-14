@@ -28,6 +28,7 @@ import {
   setRelay,
   setTrustedRelays,
 } from "@/lib/settings";
+import { version } from "../../package.json";
 
 type Mode = "default" | "custom";
 
@@ -78,13 +79,14 @@ export function SettingsDialog() {
         <TooltipContent>{t("settings.title")}</TooltipContent>
       </Tooltip>
 
-      <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t("settings.title")}</DialogTitle>
           <DialogDescription>{t("settings.relayHelp")}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3">
+        {/* Only the settings scroll: the title and the Save button stay in view in a small window. */}
+        <div className="-mx-4 space-y-3 overflow-y-auto px-4 py-0.5">
           <Label className="text-sm font-semibold">{t("settings.relay")}</Label>
           <RadioGroup value={mode} onValueChange={(v) => setMode(v as Mode)} className="gap-2">
             <Option value="default" title={t("settings.relayDefault")} text={t("settings.relayDefaultText")} />
@@ -154,7 +156,10 @@ export function SettingsDialog() {
             </Select>
           </div>
 
-          <p className="border-t pt-3 text-[11px] text-muted-foreground">{t("settings.credits")}</p>
+          <div className="space-y-1 border-t pt-3 text-[11px] text-muted-foreground">
+            <p>Pinhole {version}</p>
+            <p>{t("settings.credits")}</p>
+          </div>
         </div>
 
         <DialogFooter>
