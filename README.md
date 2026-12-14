@@ -76,6 +76,8 @@ Checks, from `src-tauri/`:
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
+- `cargo audit` (from `src-tauri/`) and `npm audit` run on every push and weekly (`.github/workflows/audit.yml`). To fix an advisory, update only the affected crate with `cargo update -p <crate>`: a bare `cargo update` keeps to Rust 1.88 and can downgrade Tauri.
+
 - `PINHOLE_FORCE_RELAY=1 npm run tauri dev` simulates a network that blocks P2P (debug builds only; in PowerShell, set `$env:PINHOLE_FORCE_RELAY=1` first).
 - Screenshots come from a demo mode (`src/demo.ts`, dev server only): run `npm run dev -- --port 1431`, then `npm run screenshots`.
 - To add a language, copy `src/locales/en.json` to `<code>.json` and translate it; it shows up in the language picker.
