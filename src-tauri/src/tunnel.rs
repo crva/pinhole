@@ -33,6 +33,7 @@ use iroh::{
 };
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
+use socket2::{Domain, Socket, Type};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::AsyncWriteExt,
@@ -907,7 +908,14 @@ async fn udp_flow(conn: Connection, sock: UdpSocket, id: u32, mut outbound: mpsc
 // Joiner side
 // ---------------------------------------------------------------------------
 
-enum Local {
+/// The joiner's local port.
+struct Local {
+    socket: LocalSocket,
+    /// Windows: the port held on every other address while the tunnel runs (see `reserve_port`).
+    _reserved: Vec<Socket>,
+}
+
+enum LocalSocket {
     Tcp(TcpListener),
     Udp(UdpSocket),
     /// Same port number for both.
@@ -917,16 +925,17 @@ enum Local {
 impl Local {
     /// Binds on loopback only: the tunnel is never reachable from the LAN.
     async fn bind(proto: Proto, port: u16) -> Result<Self, Problem> {
+        let reserved = reserve(proto, port)?;
         let bind_addr = (Ipv4Addr::LOCALHOST, port);
-        match proto {
+        let socket = match proto {
             Proto::Tcp => TcpListener::bind(bind_addr)
                 .await
-                .map(Local::Tcp)
-                .map_err(|e| bind_problem(e, port)),
+                .map(LocalSocket::Tcp)
+                .map_err(|e| bind_problem(e, port))?,
             Proto::Udp => UdpSocket::bind(bind_addr)
                 .await
-                .map(Local::Udp)
-                .map_err(|e| bind_problem(e, port)),
+                .map(LocalSocket::Udp)
+                .map_err(|e| bind_problem(e, port))?,
             Proto::Both => {
                 let tcp = TcpListener::bind(bind_addr)
                     .await
@@ -939,15 +948,19 @@ impl Local {
                 let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port))
                     .await
                     .map_err(|e| bind_problem(e, format!("{port} (UDP)")))?;
-                Ok(Local::Both(tcp, udp))
+                LocalSocket::Both(tcp, udp)
             }
-        }
+        };
+        Ok(Local {
+            socket,
+            _reserved: reserved,
+        })
     }
 
     fn port(&self) -> io::Result<u16> {
-        Ok(match self {
-            Local::Tcp(l) | Local::Both(l, _) => l.local_addr()?.port(),
-            Local::Udp(s) => s.local_addr()?.port(),
+        Ok(match &self.socket {
+            LocalSocket::Tcp(l) | LocalSocket::Both(l, _) => l.local_addr()?.port(),
+            LocalSocket::Udp(s) => s.local_addr()?.port(),
         })
     }
 }
@@ -960,6 +973,76 @@ fn bind_problem(e: io::Error, port: impl ToString) -> Problem {
         io::ErrorKind::PermissionDenied => Problem::with(ErrorKind::PortDenied, port),
         _ => Problem::with(ErrorKind::Network, e),
     }
+}
+
+/// Where another program may use the port, each with the IPv6 mode to bind in.
+/// Windows (and the BSD rules macOS follows) let a `127.0.0.1` bind succeed next to a
+/// program listening on all addresses, and the loopback connections then go to the
+/// `127.0.0.1` socket, whichever came first. A program on IPv6 only would still answer
+/// `localhost:port` in place of the tunnel.
+const OTHER_ADDRESSES: [(IpAddr, Option<bool>); 4] = [
+    (IpAddr::V4(Ipv4Addr::UNSPECIFIED), None),
+    // Dual-stack, the default of Node, Java and .NET servers.
+    (IpAddr::V6(Ipv6Addr::UNSPECIFIED), Some(false)),
+    (IpAddr::V6(Ipv6Addr::UNSPECIFIED), Some(true)),
+    (IpAddr::V6(Ipv6Addr::LOCALHOST), None),
+];
+
+/// Binds `port` on each of `OTHER_ADDRESSES`, and fails if another program uses it on one.
+/// A machine without IPv6 just skips those.
+///
+/// On Windows the sockets are returned, to be held as long as the tunnel runs: a
+/// program started later on the port then fails with "address in use", as it would on
+/// Linux, instead of losing its loopback connections to the tunnel. They are bound but
+/// never listened on or read, so no firewall prompt comes up and no connection is
+/// accepted. Elsewhere they are released at once: Linux already refuses those later
+/// binds, and the held sockets would block our own `127.0.0.1` UDP bind there.
+fn reserve_port(ty: Type, port: u16) -> io::Result<Vec<Socket>> {
+    let mut held = Vec::new();
+    for (ip, only_v6) in OTHER_ADDRESSES {
+        let addr = SocketAddr::new(ip, port);
+        let probe = Socket::new(Domain::for_address(addr), ty, None).and_then(|socket| {
+            if let Some(only_v6) = only_v6 {
+                socket.set_only_v6(only_v6)?;
+            }
+            // Like tokio's own TCP bind: TIME_WAIT connections left on the port by an
+            // earlier tunnel don't count. (On Windows this option would steal the port.)
+            #[cfg(unix)]
+            if ty == Type::STREAM {
+                socket.set_reuse_address(true)?;
+            }
+            socket.bind(&addr.into())?;
+            Ok(socket)
+        });
+        match probe {
+            Ok(socket) => held.push(socket),
+            Err(e) if matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) => {
+                return Err(e);
+            }
+            Err(_) => {}
+        }
+    }
+    if cfg!(windows) { Ok(held) } else { Ok(Vec::new()) }
+}
+
+/// `reserve_port` for each protocol of `proto`. Port 0 picks a free port: nothing to reserve.
+fn reserve(proto: Proto, port: u16) -> Result<Vec<Socket>, Problem> {
+    if port == 0 {
+        return Ok(Vec::new());
+    }
+    let types = match proto {
+        Proto::Tcp => vec![(Type::STREAM, port.to_string())],
+        Proto::Udp => vec![(Type::DGRAM, port.to_string())],
+        Proto::Both => vec![
+            (Type::STREAM, format!("{port} (TCP)")),
+            (Type::DGRAM, format!("{port} (UDP)")),
+        ],
+    };
+    let mut held = Vec::new();
+    for (ty, shown) in types {
+        held.extend(reserve_port(ty, port).map_err(|e| bind_problem(e, shown))?);
+    }
+    Ok(held)
 }
 
 /// Connect to a shared port and expose it on `127.0.0.1:local_port`
@@ -1033,11 +1116,11 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
             Ok(conn) => {
                 shared.add_conn(conn.clone());
                 shared.update(Phase::Connected, None);
-                match &local {
-                    Local::Tcp(listener) => client_tcp(&conn, listener, &cancel).await,
-                    Local::Udp(sock) => client_udp(&conn, sock).await,
+                match &local.socket {
+                    LocalSocket::Tcp(listener) => client_tcp(&conn, listener, &cancel).await,
+                    LocalSocket::Udp(sock) => client_udp(&conn, sock).await,
                     // Each one ends when the connection closes.
-                    Local::Both(listener, sock) => {
+                    LocalSocket::Both(listener, sock) => {
                         tokio::join!(client_tcp(&conn, listener, &cancel), client_udp(&conn, sock));
                     }
                 }

@@ -369,8 +369,9 @@ async fn tcp_share_join() {
     tokio::time::timeout(Duration::from_secs(5), closed_rx.recv())
         .await
         .expect("service connection left open");
-    // Stopping releases the local port.
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    // Stopping releases the local port, and joining on it again works even with the
+    // closed connections still in TIME_WAIT.
+    Local::bind(Proto::Tcp, port).await.unwrap();
 }
 
 #[tokio::test]
@@ -647,12 +648,118 @@ async fn joining_a_joined_share_is_refused() {
     assert_eq!(err.kind, ErrorKind::AlreadyJoined);
 }
 
+fn socket_type(proto: Proto) -> Type {
+    if proto == Proto::Tcp { Type::STREAM } else { Type::DGRAM }
+}
+
+/// Another program's socket on `ip`. TCP sockets are left unlistened: it makes no
+/// difference to binding, and listening on all addresses would bring up a Windows
+/// Firewall prompt for the test binary.
+fn bind_other(proto: Proto, ip: IpAddr, only_v6: Option<bool>) -> Option<(Socket, u16)> {
+    let addr = SocketAddr::new(ip, 0);
+    let socket = Socket::new(Domain::for_address(addr), socket_type(proto), None).ok()?;
+    if let Some(only_v6) = only_v6 {
+        socket.set_only_v6(only_v6).ok()?;
+    }
+    socket.bind(&addr.into()).ok()?;
+    let port = socket.local_addr().ok()?.as_socket()?.port();
+    Some((socket, port))
+}
+
 #[tokio::test]
-async fn local_port_in_use_is_reported() {
-    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let port = taken.local_addr().unwrap().port();
-    let err = Local::bind(Proto::Tcp, port).await.err().unwrap();
-    assert_eq!(err, Problem::with(ErrorKind::PortInUse, port));
+async fn port_used_by_another_program_is_reported() {
+    let others = [
+        (IpAddr::from(Ipv4Addr::LOCALHOST), None),
+        (Ipv4Addr::UNSPECIFIED.into(), None),
+        (Ipv6Addr::UNSPECIFIED.into(), Some(false)),
+        (Ipv6Addr::UNSPECIFIED.into(), Some(true)),
+        // Like a Vite dev server on `localhost` (Node resolves it to ::1 on Windows).
+        (Ipv6Addr::LOCALHOST.into(), None),
+    ];
+    for proto in [Proto::Tcp, Proto::Udp] {
+        for (ip, only_v6) in others {
+            // Machines without IPv6 can't run those cases.
+            let Some((_taken, port)) = bind_other(proto, ip, only_v6) else {
+                assert!(ip.is_ipv6(), "can't bind {proto:?} on {ip}");
+                continue;
+            };
+            let err = Local::bind(proto, port).await.err();
+            assert_eq!(
+                err,
+                Some(Problem::with(ErrorKind::PortInUse, port)),
+                "{proto:?} port used on {ip} (IPv6 only: {only_v6:?})"
+            );
+            // A TCP + UDP join needs the port free for both.
+            let err = Local::bind(Proto::Both, port).await.err();
+            let shown = format!("{port} ({})", if proto == Proto::Tcp { "TCP" } else { "UDP" });
+            assert_eq!(
+                err,
+                Some(Problem::with(ErrorKind::PortInUse, shown)),
+                "TCP + UDP join, {proto:?} port used on {ip} (IPv6 only: {only_v6:?})"
+            );
+        }
+    }
+}
+
+/// Windows only: Linux refuses these later binds by itself, macOS is untested.
+#[cfg(windows)]
+#[tokio::test]
+async fn program_started_after_joining_cant_take_the_port() {
+    for proto in [Proto::Tcp, Proto::Udp] {
+        let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let local = Local::bind(proto, port).await.unwrap();
+        for (ip, only_v6) in OTHER_ADDRESSES {
+            let addr = SocketAddr::new(ip, port);
+            let later = Socket::new(Domain::for_address(addr), socket_type(proto), None).and_then(|socket| {
+                if let Some(only_v6) = only_v6 {
+                    socket.set_only_v6(only_v6)?;
+                }
+                socket.bind(&addr.into())
+            });
+            // No IPv6 on this machine is fine; anything else must be "in use".
+            if let Err(e) = &later
+                && ip.is_ipv6()
+                && e.kind() == io::ErrorKind::AddrNotAvailable
+            {
+                continue;
+            }
+            assert_eq!(
+                later.err().map(|e| e.kind()),
+                Some(io::ErrorKind::AddrInUse),
+                "{proto:?} port taken on {ip} (IPv6 only: {only_v6:?}) after joining"
+            );
+        }
+
+        // Loopback traffic still reaches the joiner.
+        match &local.socket {
+            LocalSocket::Tcp(listener) => {
+                let _client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            LocalSocket::Udp(sock) => {
+                let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                client.send_to(b"x", (Ipv4Addr::LOCALHOST, port)).await.unwrap();
+                let mut buf = [0u8; 8];
+                tokio::time::timeout(Duration::from_secs(5), sock.recv_from(&mut buf))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            LocalSocket::Both(..) => unreachable!("only TCP or UDP here"),
+        }
+
+        // Stopping releases the port on every address.
+        drop(local);
+        Local::bind(proto, port).await.unwrap();
+    }
 }
 
 #[tokio::test]

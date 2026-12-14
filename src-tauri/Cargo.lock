@@ -3766,6 +3766,7 @@ dependencies = [
  "postcard",
  "rand 0.10.3",
  "serde",
+ "socket2",
  "subtle",
  "tauri",
  "tauri-build",
