@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1310" width="1200" height="1310" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1336" width="1200" height="1336" role="img" aria-labelledby="title desc">
   <title id="title">How Pinhole works</title>
-  <desc id="desc">Sequence diagram: the host generates a share code locally, both PCs meet through a relay (n0's public ones by default, or your own), punch a direct path, authenticate with the token over that direct path (which also takes a joiner place), then forward TCP streams and UDP datagrams directly. The relay path stays on standby with encrypted keepalives only.</desc>
+  <desc id="desc">Sequence diagram: the host generates a share code locally, both PCs meet through a relay (n0's public ones by default, or your own), punch a direct path, authenticate with the token over that direct path (which also takes a joiner place), then forward TCP streams and UDP datagrams directly (UDP packets too big for one datagram are split into pieces). The relay path stays on standby with encrypted keepalives only.</desc>
   <style>
     svg {
       --bg: #ffffff; --fg: #0f172a; --muted: #5b6472; --line: #cbd5e1; --band: #f6f7f9;
@@ -55,7 +55,7 @@
     <marker id="m-oob" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="f-oob" d="M0,0 L10,5 L0,10 z"/></marker>
   </defs>
 
-  <rect class="bg" width="1200" height="1310"/>
+  <rect class="bg" width="1200" height="1336"/>
 
   <!-- Header -->
   <text class="h1" x="40" y="56">How Pinhole works</text>
@@ -96,7 +96,7 @@
   <!-- 1. Share code -->
   <circle class="badge" cx="72" cy="213" r="13"/>
   <text class="badge-n" x="72" y="217.5" text-anchor="middle">1</text>
-  <text class="step-t halo" x="94" y="218">Share code<tspan class="step-s" dx="10">· created on the host, nothing goes over the network</tspan></text>
+  <text class="step-t halo" x="94" y="218">Share code<tspan class="step-s" dx="10">· created on the host, the code itself never goes over the network</tspan></text>
 
   <rect class="card" x="60" y="236" width="280" height="56" rx="10"/>
   <text class="b" x="76" y="259">New key pair + random token</text>
@@ -169,14 +169,15 @@
   <text class="t halo" x="600" y="968" text-anchor="middle">TCP: each connection → one QUIC stream</text>
 
   <line class="a-direct" x1="346" y1="1032" x2="854" y2="1032" marker-start="url(#m-direct)" marker-end="url(#m-direct)"/>
-  <text class="t halo" x="600" y="1020" text-anchor="middle">UDP: each packet → one QUIC datagram</text>
-  <text class="m halo mono" x="600" y="1052" text-anchor="middle">[ flow id · 4 B | payload ≤ ~1200 B ]</text>
+  <text class="t halo" x="600" y="1020" text-anchor="middle">UDP: each packet → one or more QUIC datagrams</text>
+  <text class="m halo mono" x="600" y="1052" text-anchor="middle">[ flow 4 B · packet 2 B · piece i/n 2 B | data ≤ ~1150 B ]</text>
+  <text class="m halo" x="600" y="1071" text-anchor="middle">bigger packets are split into up to 64 pieces and put back together</text>
 
   <path class="ico-direct" transform="translate(296 1084)" d="M8 1 L15 4 V9 C15 13 12 16 8 17 C4 16 1 13 1 9 V4 Z M5 9 L7.3 11.3 L11.5 6.8"/>
   <text class="t halo" x="322" y="1098">Watchdog: if iroh moves the connection to the relay, it is closed at once (packets already in flight stay encrypted).</text>
 
   <!-- What crosses where -->
-  <rect class="card" x="40" y="1148" width="360" height="142" rx="12"/>
+  <rect class="card" x="40" y="1148" width="360" height="168" rx="12"/>
   <circle class="c-relay" cx="64" cy="1172" r="5"/>
   <text class="b" x="78" y="1177">The relay sees</text>
   <text class="t" x="60" y="1206">• both public keys and IP addresses</text>
@@ -184,18 +185,19 @@
   <text class="t" x="60" y="1254">• ~50 KB to connect, then tiny keepalives</text>
   <text class="m" x="74" y="1274">(every 5 s, keep the relay path on standby)</text>
 
-  <rect class="card" x="420" y="1148" width="360" height="142" rx="12"/>
+  <rect class="card" x="420" y="1148" width="360" height="168" rx="12"/>
   <circle class="c-warn" cx="444" cy="1172" r="5"/>
   <text class="b" x="458" y="1177">The relay never sees</text>
   <text class="t" x="440" y="1206">• the share code or its token</text>
   <text class="t" x="440" y="1230">• your app's data in readable form</text>
   <text class="t" x="440" y="1254">• anything it could decrypt</text>
 
-  <rect class="card" x="800" y="1148" width="360" height="142" rx="12"/>
+  <rect class="card" x="800" y="1148" width="360" height="168" rx="12"/>
   <circle class="c-direct" cx="824" cy="1172" r="5"/>
   <text class="b" x="838" y="1177">Built-in protections</text>
   <text class="t" x="820" y="1206">• new keys and token on every share</text>
   <text class="t" x="820" y="1230">• stopping the share kills the code</text>
   <text class="t" x="820" y="1254">• 1 joiner at a time by default (max 16)</text>
   <text class="m" x="834" y="1274">128 TCP connections, 64 UDP flows per joiner</text>
+  <text class="t" x="820" y="1300">• 8 connections in setup at once</text>
 </svg>
