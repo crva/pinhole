@@ -35,6 +35,20 @@ fn ticket_roundtrip() {
 }
 
 #[test]
+fn proto_indexes_are_stable() {
+    // Share codes store the variant's index: codes made by older versions must decode
+    // to the same protocol, and an older version must refuse `Both` as an invalid code.
+    for (proto, index) in [(Proto::Tcp, 0u8), (Proto::Udp, 1), (Proto::Both, 2)] {
+        assert_eq!(postcard::to_stdvec(&proto).unwrap(), [index]);
+    }
+    let ticket = Ticket {
+        proto: Proto::Both,
+        ..sample_ticket()
+    };
+    assert_eq!(Ticket::decode(&ticket.encode()).unwrap(), ticket);
+}
+
+#[test]
 fn ticket_rejects_garbage() {
     let code = sample_ticket().encode();
     let body = code.strip_prefix(TICKET_PREFIX).unwrap();
@@ -244,6 +258,55 @@ async fn wait_for(tunnel: &Tunnel, what: &str, done: impl Fn(&TunnelInfo) -> boo
     panic!("timed out waiting for {what}: {:?} {:?}", info.phase, info.problem);
 }
 
+/// Echoes every packet back to its sender.
+fn spawn_udp_echo(server: UdpSocket) {
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; UDP_BUF_LEN];
+        while let Ok((n, from)) = server.recv_from(&mut buf).await {
+            let _ = server.send_to(&buf[..n], from).await;
+        }
+    });
+}
+
+/// Echoes every connection back to its client.
+fn spawn_tcp_echo(server: TcpListener) {
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = server.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+}
+
+/// Sends `msg` from a new local UDP client to `port` until an answer comes back.
+async fn udp_ping(port: u16, msg: &[u8]) -> Option<Vec<u8>> {
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    client.connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut buf = vec![0u8; UDP_BUF_LEN];
+    // UDP: retry until the tunnel delivers.
+    for _ in 0..20 {
+        client.send(msg).await.unwrap();
+        if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(250), client.recv(&mut buf)).await {
+            return Some(buf[..n].to_vec());
+        }
+    }
+    None
+}
+
+/// Sends `msg` over a new local TCP connection to `port` and reads the answer.
+async fn tcp_ping(port: u16, msg: &[u8]) -> Vec<u8> {
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    client.write_all(msg).await.unwrap();
+    let mut buf = vec![0u8; msg.len()];
+    tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    buf
+}
+
 #[tokio::test]
 async fn tcp_share_join() {
     // The shared service: an echo server.
@@ -306,12 +369,7 @@ async fn tcp_share_join() {
 async fn udp_share_join() {
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let service_port = server.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        let mut buf = vec![0u8; UDP_BUF_LEN];
-        while let Ok((n, from)) = server.recv_from(&mut buf).await {
-            let _ = server.send_to(&buf[..n], from).await;
-        }
-    });
+    spawn_udp_echo(server);
 
     let host = local_share(Proto::Udp, service_port).await;
     let guest = local_join(ticket_of(&host)).await;
@@ -321,23 +379,43 @@ async fn udp_share_join() {
     // datagram must arrive whole.
     let big: Vec<u8> = (0..6000u32).map(|i| i as u8).collect();
     for msg in [&b"ping from client 1"[..], b"ping from client 2", &big] {
-        let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        client.connect((Ipv4Addr::LOCALHOST, guest.port)).await.unwrap();
-        let mut buf = vec![0u8; UDP_BUF_LEN];
-        let mut echoed = None;
-        // UDP: retry until the tunnel delivers.
-        for _ in 0..20 {
-            client.send(msg).await.unwrap();
-            if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(250), client.recv(&mut buf)).await {
-                echoed = Some(buf[..n].to_vec());
-                break;
-            }
-        }
-        assert_eq!(echoed.as_deref(), Some(msg));
+        assert_eq!(udp_ping(guest.port, msg).await.as_deref(), Some(msg));
     }
 
     guest.stop().await;
     host.stop().await;
+}
+
+#[tokio::test]
+async fn tcp_and_udp_share_join() {
+    // A service that listens on the same port number in TCP and in UDP.
+    let tcp_server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let service_port = tcp_server.local_addr().unwrap().port();
+    let udp_server = UdpSocket::bind((Ipv4Addr::LOCALHOST, service_port)).await.unwrap();
+    spawn_tcp_echo(tcp_server);
+    spawn_udp_echo(udp_server);
+
+    let host = local_share(Proto::Both, service_port).await;
+    let ticket = ticket_of(&host);
+    assert_eq!(ticket.proto, Proto::Both);
+    let guest = local_join(ticket).await;
+    assert_eq!(guest.info(1).proto, Proto::Both);
+    wait_for(&guest, "the joiner to connect", |i| i.peers == 1).await;
+    wait_for(&host, "the host to see the peer", |i| i.peers == 1).await;
+
+    // Both protocols on the joiner's one port, at the same time, through one connection.
+    let big: Vec<u8> = (0..6000u32).map(|i| i as u8).collect();
+    let (tcp, udp) = tokio::join!(tcp_ping(guest.port, b"over TCP"), udp_ping(guest.port, &big));
+    assert_eq!(tcp, b"over TCP");
+    assert_eq!(udp.as_deref(), Some(&big[..]));
+    assert_eq!(host.info(1).connections.len(), 1);
+
+    let port = guest.port;
+    guest.stop().await;
+    host.stop().await;
+    // Stopping releases both local ports.
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
 }
 
 #[tokio::test]
@@ -410,6 +488,21 @@ async fn local_port_in_use_is_reported() {
     let port = taken.local_addr().unwrap().port();
     let err = Local::bind(Proto::Tcp, port).await.err().unwrap();
     assert_eq!(err, Problem::with(ErrorKind::PortInUse, port));
+}
+
+#[tokio::test]
+async fn local_port_in_use_names_the_protocol_when_both() {
+    let taken = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let err = Local::bind(Proto::Both, port).await.err().unwrap();
+    assert_eq!(err, Problem::with(ErrorKind::PortInUse, format!("{port} (UDP)")));
+    // The TCP side bound first is released with the failure.
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+
+    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let err = Local::bind(Proto::Both, port).await.err().unwrap();
+    assert_eq!(err, Problem::with(ErrorKind::PortInUse, format!("{port} (TCP)")));
 }
 
 #[tokio::test]

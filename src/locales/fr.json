@@ -21,6 +21,8 @@
 
   "share.protocol": "Protocole",
   "share.portHint": "L'appli ou le serveur doit déjà tourner sur ce PC, sur ce port.",
+  "share.portHintBoth": "L'appli ou le serveur doit déjà tourner sur ce PC, sur ce port, en TCP et en UDP. Un seul code ouvre les deux.",
+  "share.both": "TCP et UDP sur le même port",
   "share.submit": "Créer le code de partage",
   "share.busy": "Connexion au réseau…",
   "share.ready": "Code de partage prêt",

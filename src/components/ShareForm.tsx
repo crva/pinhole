@@ -17,7 +17,7 @@ const clampLimit = (n: number) => Math.min(MAX_LIMIT, Math.max(1, Math.round(n) 
 function loadLast(): { proto: Proto; port: string } {
   try {
     const saved = JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
-    if (saved && (saved.proto === "tcp" || saved.proto === "udp")) return { proto: saved.proto, port: String(saved.port ?? "") };
+    if (saved && ["tcp", "udp", "both"].includes(saved.proto)) return { proto: saved.proto, port: String(saved.port ?? "") };
   } catch {
     // Nothing saved or storage unavailable.
   }
@@ -102,10 +102,13 @@ export function ShareForm({ onDone }: { onDone: () => void }) {
               <TabsTrigger value="udp" className="px-2.5 font-mono text-xs">
                 UDP
               </TabsTrigger>
+              <TabsTrigger value="both" className="px-2.5 font-mono text-xs" title={t("share.both")}>
+                TCP+UDP
+              </TabsTrigger>
             </TabsList>
           </Tabs>
         </div>
-        <p className="text-xs text-muted-foreground">{t("share.portHint")}</p>
+        <p className="text-xs text-muted-foreground">{t(proto === "both" ? "share.portHintBoth" : "share.portHint")}</p>
       </div>
 
       <div className="space-y-1.5">
