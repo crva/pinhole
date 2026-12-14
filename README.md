@@ -36,26 +36,26 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 ![How Pinhole works: share code, introduction through the relay, direct path, token check, forwarding](docs/how-it-works.svg)
 
 - **The share code** holds the host's public key, its relay URL, the protocol, the port and a 16-byte secret token. No IP address: if no relay is reachable, sharing fails instead. Each share gets a new key and token, so stopping it kills the code.
-- **Direct only**: the relay just introduces the two PCs. Nothing is sent, the token included, until hole punching opens a direct path (20 s at most). If iroh later moves the connection to the relay, it is closed and the joiner reconnects.
-- **Token check**: the host checks the token in constant time, then gives the joiner a place or answers that the share is full. A joiner that reconnects keeps its place.
+- **Proof of the code**: as soon as it connects, through the relay, the joiner sends a proof made from the token and this connection's encryption secret. It reveals nothing about the token and is useless on any other connection. The host drops a connection without a valid proof within 3 s. The token itself is never sent.
+- **Direct only**: the relay just introduces the two PCs. Apart from the proof, nothing is sent until hole punching opens a direct path (20 s at most). The host then gives the joiner a place or answers that the share is full; a joiner that reconnects keeps its place. If iroh later moves the connection to the relay, it is closed and the joiner reconnects.
 - **Forwarding**: each TCP connection becomes a QUIC stream; each UDP packet a QUIC datagram tagged with its local client. A datagram holds only ~1150 bytes, because it must fit every path of the connection, the relay's standby path included. Bigger UDP packets (common in games) are split into several datagrams and put back together on the other side.
-- **The relay** carries about 50 KB to introduce the PCs, then a keepalive every 5 s on a standby path that Pinhole never uses. It sees both keys, both IP addresses and packet sizes, never the code, the token or your data.
+- **The relay** carries about 50 KB to introduce the PCs, then a keepalive every 5 s on a standby path that Pinhole never uses. It sees both keys, both IP addresses and packet sizes, never the code, the token or your data (the proof is encrypted end to end).
 
 ## Security
 
-- Only the code's holder can connect: the host's key pins the encrypted connection (the relay can't read or impersonate it) and the token gates every forwarded byte.
+- Only the code's holder can connect: the host's key pins the encrypted connection (the relay can't read or impersonate it) and the proof of the token gates every forwarded byte.
 - The joiner listens on `127.0.0.1` only; the host only forwards to its own loopback.
 - Per share: 8 connections in setup (one per IP address or joiner), 128 TCP connections and 64 UDP flows per joiner.
 - The web view is locked down: a strict Content Security Policy (bundled code only, no remote content, no `eval`) and a Tauri capability limited to the app's own commands and its window size. Inputs are validated again in Rust, and text from the other side is never displayed.
 
 ## Known limitations
 
-- Both sides need Pinhole 0.2 or later. 0.1 silently dropped UDP packets over ~1150 bytes, which could get players kicked from game servers; the two versions can't connect to each other.
+- Both sides need Pinhole 0.3 or later: 0.3 checks a proof of the code before hole punching, and older versions can't connect to it.
 - A split UDP packet is lost if any of its pieces is, so big packets suffer more on a lossy network.
 - While a place is free, anyone with the code can take it: stop the share when you're done. On the joiner's PC, any program can use the local port.
 - The shared service must listen on `127.0.0.1` or `0.0.0.0` (TCP also works on `::1`).
 - Game server lists (a launcher's LAN tab) won't show a shared server: they find servers by broadcasting on the local network, and the joiner's port only listens on `127.0.0.1`, so the broadcast never reaches it. Some launchers also refuse `127.0.0.1` as a direct-connect address. Connect from the game itself to `localhost:<port>`, often through a launch option such as `-connect`. Listening on the local network would fix this, but then anyone on the joiner's network (housemates, public Wi-Fi…) could use the tunnel without the code, so Pinhole doesn't offer it for now.
-- Someone who finds the host's IP and port can't get in without the code, but can still keep the 8 setup slots busy: from many IP addresses (one slot each, per /64 block for IPv6), or through the relay with throwaway keys. A joiner refused meanwhile keeps retrying for up to 5 minutes.
+- Someone who finds the host's IP and port can't get in without the code. Without it, a connection holds one of the 8 setup slots for 3 s at most (one slot per IP address, per /64 block for IPv6), so keeping them all busy takes a steady stream of new connections. A joiner refused meanwhile keeps retrying for up to 5 minutes.
 - A joiner whose app crashed and who rejoins within ~30 s may be refused as "share full" (and the host warned) until the old connection times out.
 - iroh can't forbid the relay outright: packets in flight when the watchdog closes a connection may cross it, still encrypted.
 - n0's default relays are free but rate limited. For heavier use, [run your own](https://docs.iroh.computer/add-a-relay) (`iroh-relay`) or use [managed relays](https://docs.iroh.computer/iroh-services/relays/managed).

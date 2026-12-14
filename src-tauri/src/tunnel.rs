@@ -6,9 +6,10 @@
 //! into fragments when bigger than a datagram.
 //!
 //! Direct-only policy: the relay is only used for rendezvous (QUIC handshake and
-//! hole punching coordination). No application byte, the access token included, is
-//! exchanged until a direct path is selected, and a connection is closed as soon as
-//! iroh selects a relay path.
+//! hole punching coordination) and for the joiner's proof of the code, which reveals
+//! nothing about it (see `join_proof`). No other application byte is exchanged until a
+//! direct path is selected, and a connection is closed as soon as iroh selects a relay
+//! path. The access token itself never leaves either computer.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -42,18 +43,27 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 /// v2: UDP packets bigger than a datagram are split into fragments.
-const ALPN: &[u8] = b"pinhole/tunnel/2";
+/// v3: the joiner proves it has the code as soon as it connects (see `join_proof`).
+const ALPN: &[u8] = b"pinhole/tunnel/3";
 const TICKET_PREFIX: &str = "ph1_";
 /// A real code is ~150 characters; anything much longer is not one.
 const MAX_TICKET_LEN: usize = 2048;
 const TOKEN_LEN: usize = 16;
+const PROOF_LEN: usize = 32;
+/// TLS exporter label for the connection secret the proof is bound to.
+const PROOF_LABEL: &[u8] = b"pinhole join proof";
+/// BLAKE3 key derivation context: turns the token into the proof's key.
+const PROOF_CONTEXT: &str = "pinhole 2026-12-14 join proof";
 /// How long the host gets to come online with a relay before sharing fails.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the joiner waits for the host to answer through the relay.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long hole punching gets before we give up.
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// Token exchange, once the direct path is up.
+/// From a connection's first packet: time to finish the QUIC handshake and send the
+/// proof of the code. A sender without the code holds a setup slot this long at most.
+const PROOF_TIMEOUT: Duration = Duration::from_secs(3);
+/// The host's answer (place or share full), once the direct path is up.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The joiner's first byte on a new TCP stream.
 const STREAM_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -612,8 +622,8 @@ enum Source {
     Ip(IpAddr),
     /// Through a relay: the sender's key, which the relay checked. Joiners always arrive
     /// this way first (the code holds no IP), and joiners on the same relay stay apart.
-    /// Keys are free to make, and our ID shows in any direct handshake, so this doesn't
-    /// stop a flood through the relay: see issue #26.
+    /// Keys are free to make, and our ID shows in any direct handshake: what limits a
+    /// flood through the relay is `PROOF_TIMEOUT`.
     Relayed(EndpointId),
     Other,
 }
@@ -678,11 +688,19 @@ async fn accept_loop(endpoint: Endpoint, host: Host) {
         let host = host.clone();
         let cancel = host.cancel.clone();
         spawn_cancellable(&cancel, async move {
-            let Ok(conn) = incoming.await else { return };
+            // Until the code is proven, the slot is held for `PROOF_TIMEOUT` at most, QUIC
+            // handshake included: someone without the code can't keep it for long.
+            let deadline = tokio::time::Instant::now() + PROOF_TIMEOUT;
+            let Ok(Ok(conn)) = tokio::time::timeout_at(deadline, incoming.into_future()).await else {
+                return;
+            };
             let setup = async {
+                let answer = tokio::time::timeout_at(deadline, check_proof(&conn, &host.token))
+                    .await
+                    .unwrap_or(Err(Problem::new(ErrorKind::Timeout)))?;
                 wait_direct(&conn).await?;
                 spawn_cancellable(&host.cancel, direct_watchdog(conn.clone()));
-                tokio::time::timeout(HANDSHAKE_TIMEOUT, server_handshake(&conn, &host))
+                tokio::time::timeout(HANDSHAKE_TIMEOUT, admit(&conn, &host, answer))
                     .await
                     .unwrap_or(Err(Problem::new(ErrorKind::Timeout)))
             };
@@ -719,14 +737,19 @@ async fn accept_loop(endpoint: Endpoint, host: Host) {
     }
 }
 
-/// Checks the token, then takes a joiner place. Ok(false): right code, share full.
-async fn server_handshake(conn: &Connection, host: &Host) -> Result<bool, Problem> {
-    let (mut send, mut recv) = conn.accept_bi().await.map_err(|_| closed(conn))?;
-    let mut buf = [0u8; TOKEN_LEN];
-    recv.read_exact(&mut buf).await.map_err(|_| closed(conn))?;
-    if !bool::from(buf.ct_eq(&host.token)) {
+/// Reads the proof of the code the joiner sends first. Returns the stream to answer on.
+async fn check_proof(conn: &Connection, token: &[u8; TOKEN_LEN]) -> Result<SendStream, Problem> {
+    let (send, mut recv) = conn.accept_bi().await.map_err(|_| closed(conn))?;
+    let mut proof = [0u8; PROOF_LEN];
+    recv.read_exact(&mut proof).await.map_err(|_| closed(conn))?;
+    if !bool::from(proof.ct_eq(&join_proof(conn, token)?)) {
         return Err(Problem::new(ErrorKind::WrongCode));
     }
+    Ok(send)
+}
+
+/// Takes a joiner place and says so. Ok(false): right code, share full.
+async fn admit(conn: &Connection, host: &Host, mut send: SendStream) -> Result<bool, Problem> {
     let admitted = host.peers.admit(conn);
     send.write_all(&[if admitted { ACK_OK } else { ACK_FULL }])
         .await
@@ -936,10 +959,16 @@ async fn connect(endpoint: &Endpoint, ticket: &Ticket, cancel: &CancellationToke
         Ok(Ok(conn)) => conn,
     };
     let setup = async {
+        // Prove the code first, through the relay: the host drops connections without it.
+        let (mut send, mut recv) = conn.open_bi().await.map_err(|_| closed(&conn))?;
+        send.write_all(&join_proof(&conn, &ticket.token)?)
+            .await
+            .map_err(|_| closed(&conn))?;
+        send.finish().map_err(|_| closed(&conn))?;
         wait_direct(&conn).await?;
-        // Watch from here on: not even the token may cross the relay.
+        // Watch from here on: nothing else may cross the relay.
         spawn_cancellable(cancel, direct_watchdog(conn.clone()));
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, client_handshake(&conn, &ticket.token))
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, read_answer(&conn, &mut recv))
             .await
             .unwrap_or(Err(Problem::new(ErrorKind::Timeout)))
     };
@@ -950,10 +979,7 @@ async fn connect(endpoint: &Endpoint, ticket: &Ticket, cancel: &CancellationToke
     Ok(conn)
 }
 
-async fn client_handshake(conn: &Connection, token: &[u8; TOKEN_LEN]) -> Result<(), Problem> {
-    let (mut send, mut recv) = conn.open_bi().await.map_err(|_| closed(conn))?;
-    send.write_all(token).await.map_err(|_| closed(conn))?;
-    send.finish().map_err(|_| closed(conn))?;
+async fn read_answer(conn: &Connection, recv: &mut RecvStream) -> Result<(), Problem> {
     let mut ack = [0u8; 1];
     // A wrong code: the host closes the connection with `CLOSE_WRONG_CODE` instead of answering.
     recv.read_exact(&mut ack).await.map_err(|_| closed(conn))?;
@@ -1102,6 +1128,18 @@ fn configure(builder: Builder) -> Builder {
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .build();
     builder.transport_config(transport)
+}
+
+/// Proof that the joiner has the code, bound to this connection: a hash keyed with the
+/// token over a secret both ends derive from the connection's TLS session (RFC 5705).
+/// It reveals nothing about the token, so it may cross the relay, and is worthless on
+/// any other connection.
+fn join_proof(conn: &Connection, token: &[u8; TOKEN_LEN]) -> Result<[u8; PROOF_LEN], Problem> {
+    let mut binding = [0u8; 32];
+    conn.export_keying_material(&mut binding, PROOF_LABEL, b"")
+        .map_err(|e| Problem::with(ErrorKind::Closed, format!("{e:?}")))?;
+    let key = blake3::derive_key(PROOF_CONTEXT, token);
+    Ok(*blake3::keyed_hash(&key, &binding).as_bytes())
 }
 
 /// Resolves once a direct (IP) path carries the connection's data.

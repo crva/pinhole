@@ -514,6 +514,88 @@ async fn joiners_on_the_same_relay_dont_block_each_other() {
 }
 
 #[tokio::test]
+async fn connections_without_the_code_lose_their_slot_fast() {
+    let (relay, url, _relay) = run_relay_server().await.unwrap();
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = relay_endpoint(&relay, true).await;
+    tokio::time::timeout(Duration::from_secs(10), endpoint.online())
+        .await
+        .unwrap();
+    let addr = EndpointAddr::from_parts(endpoint.id(), [TransportAddr::Relay(url)]);
+    let host = start_share(
+        endpoint,
+        addr.clone(),
+        Proto::Tcp,
+        server.local_addr().unwrap().port(),
+        MAX_PEERS,
+    );
+
+    // Every setup slot taken through the relay, with throwaway keys and no proof.
+    let mut held = Vec::new();
+    for _ in 0..MAX_PENDING {
+        let endpoint = relay_endpoint(&relay, false).await;
+        let conn = hold_setup_slot(&endpoint, addr.clone()).await.unwrap();
+        held.push((endpoint, conn));
+    }
+
+    let local = Local::bind(Proto::Tcp, 0).await.unwrap();
+    let guest = start_join(relay_endpoint(&relay, false).await, ticket_of(&host), local).unwrap();
+    wait_for(&guest, "the joiner to hear the host is busy", |i| {
+        i.problem.as_ref().map(|p| p.kind) == Some(ErrorKind::Busy)
+    })
+    .await;
+    // The host drops them within seconds (it took up to 20 before the proof)...
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for (_, conn) in &held {
+            conn.closed().await;
+        }
+    })
+    .await
+    .expect("connections without the code are dropped");
+    // ...and the joiner, retrying, gets in.
+    wait_for(&guest, "the joiner to connect", |i| i.phase == Phase::Connected).await;
+
+    guest.stop().await;
+    host.stop().await;
+}
+
+/// Sends `proof` as the first stream, like a joiner. Returns the stream the answer comes on.
+async fn send_proof(conn: &Connection, proof: &[u8]) -> RecvStream {
+    let (mut send, recv) = conn.open_bi().await.unwrap();
+    send.write_all(proof).await.unwrap();
+    send.finish().unwrap();
+    recv
+}
+
+#[tokio::test]
+async fn proof_only_works_on_its_own_connection() {
+    let host = local_share(Proto::Tcp, 9).await;
+    let ticket = ticket_of(&host);
+
+    // A client of our own making is let in with the right proof.
+    let first = local_endpoint(false).await;
+    let conn = hold_setup_slot(&first, ticket.addr.clone()).await.unwrap();
+    let copied = join_proof(&conn, &ticket.token).unwrap();
+    let mut answer = send_proof(&conn, &copied).await;
+    let mut ack = [0u8; 1];
+    answer.read_exact(&mut ack).await.unwrap();
+    assert_eq!(ack[0], ACK_OK);
+
+    // The same proof on another connection, or a made-up one, is refused at once.
+    for proof in [copied, [0u8; PROOF_LEN]] {
+        let other = local_endpoint(false).await;
+        let conn = hold_setup_slot(&other, ticket.addr.clone()).await.unwrap();
+        send_proof(&conn, &proof).await;
+        tokio::time::timeout(Duration::from_secs(1), conn.closed())
+            .await
+            .expect("refused before the proof deadline");
+        assert_eq!(closed(&conn).kind, ErrorKind::WrongCode);
+    }
+
+    host.stop().await;
+}
+
+#[tokio::test]
 async fn joiner_reconnects_after_a_drop() {
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let host = local_share_max(Proto::Tcp, server.local_addr().unwrap().port(), 1).await;
