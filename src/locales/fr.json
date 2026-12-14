@@ -86,7 +86,7 @@
   "disconnect.title": "Retirer cet invité ?",
   "disconnect.text": "{peer}… est déconnecté tout de suite.",
   "disconnect.kickText": "Expulser : il peut revenir avec le code.",
-  "disconnect.banText": "Bannir : refusé jusqu’à l’arrêt du partage, même avec le code.",
+  "disconnect.banText": "Bannir : refusé jusqu’à l’arrêt du partage. Seul l’arrêt du partage rend le code inutilisable pour de bon.",
   "disconnect.cancel": "Annuler",
   "disconnect.kick": "Expulser",
   "disconnect.ban": "Bannir",

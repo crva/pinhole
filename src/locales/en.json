@@ -86,7 +86,7 @@
   "disconnect.title": "Remove this joiner?",
   "disconnect.text": "{peer}… is disconnected right away.",
   "disconnect.kickText": "Kick: they can join again with the code.",
-  "disconnect.banText": "Ban: refused until you stop the share, even with the code.",
+  "disconnect.banText": "Ban: refused until you stop the share. Only stopping the share kills the code for good.",
   "disconnect.cancel": "Cancel",
   "disconnect.kick": "Kick",
   "disconnect.ban": "Ban",

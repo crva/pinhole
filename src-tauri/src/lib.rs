@@ -3,6 +3,7 @@ mod tunnel;
 
 use std::{
     collections::HashMap,
+    io::{self, Write},
     path::Path,
     sync::{
         Mutex, MutexGuard, OnceLock, PoisonError,
@@ -105,8 +106,23 @@ fn load_identity(dir: &Path) -> [u8; 32] {
         return secret;
     }
     let secret: [u8; 32] = rand::random();
-    let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, secret));
+    let _ = std::fs::create_dir_all(dir).and_then(|()| write_private(&path, &secret));
     secret
+}
+
+/// Writes `bytes` to a file only this user can read: another account on the computer
+/// could otherwise derive this installation's joiner keys and take its place in a share.
+/// On Windows the app data folder is already private to the user.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    // `mode` only applies to a new file: an existing one (e.g. unreadable as a key) keeps its own.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    file.write_all(bytes)
 }
 
 #[tauri::command]
@@ -142,4 +158,29 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(tray::on_run_event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_is_kept_and_private() {
+        let dir = std::env::temp_dir().join(format!("pinhole-identity-{}", rand::random::<u64>()));
+        let first = load_identity(&dir);
+        assert_eq!(load_identity(&dir), first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("identity.key"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // A file that isn't a key is replaced.
+        std::fs::write(dir.join("identity.key"), b"short").unwrap();
+        assert_ne!(load_identity(&dir), first);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
