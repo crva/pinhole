@@ -1,6 +1,6 @@
 [package]
 name = "pinhole"
-version = "0.2.0"
+version = "0.3.0"
 description = "Peer-to-peer port sharing over iroh"
 edition = "2024"
 license = "MIT"
