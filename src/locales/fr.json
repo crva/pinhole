@@ -213,6 +213,13 @@
   "notify.leftText": "{peer}… n’est plus connecté.",
   "notify.refused": "Quelqu’un a été refusé sur {share}",
   "notify.refusedText": "Il avait ton code mais le partage était plein. Si tu ne t’y attendais pas, ton code est arrivé chez quelqu’un d’autre : arrête le partage et crée un nouveau code.",
+  "notify.joinedMore_one": "{count} autre invité s’est connecté à {share}",
+  "notify.joinedMore_other": "{count} autres invités se sont connectés à {share}",
+  "notify.leftMore_one": "{count} autre invité a quitté {share}",
+  "notify.leftMore_other": "{count} autres invités ont quitté {share}",
+  "notify.refusedMore_one": "{count} autre personne a été refusée sur {share}",
+  "notify.refusedMore_other": "{count} autres personnes ont été refusées sur {share}",
+  "notify.moreText": "Ouvre Pinhole pour voir qui est connecté.",
 
   "close.title": "Fermer Pinhole ?",
   "close.active_one": "{count} tunnel est actif.",

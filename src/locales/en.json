@@ -213,6 +213,13 @@
   "notify.leftText": "{peer}… is no longer connected.",
   "notify.refused": "Someone was turned away from {share}",
   "notify.refusedText": "They had your code but the share was full. If you didn’t expect this, your code has reached someone else: stop the share and create a new code.",
+  "notify.joinedMore_one": "{count} more joiner connected to {share}",
+  "notify.joinedMore_other": "{count} more joiners connected to {share}",
+  "notify.leftMore_one": "{count} more joiner left {share}",
+  "notify.leftMore_other": "{count} more joiners left {share}",
+  "notify.refusedMore_one": "{count} more person was turned away from {share}",
+  "notify.refusedMore_other": "{count} more people were turned away from {share}",
+  "notify.moreText": "Open Pinhole to see who’s connected.",
 
   "close.title": "Close Pinhole?",
   "close.active_one": "{count} tunnel is active.",

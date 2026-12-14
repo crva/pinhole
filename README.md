@@ -22,7 +22,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - **One joiner at a time** by default (up to 16, reset to 1 for each new share). If someone with the code is turned away because the share is full, the host is warned: the code has leaked, so stop the share and create a new one.
 - **Dropped connections** are retried automatically for 5 minutes. When a connection fails, the card says why and what to try.
 - **Closing the window** asks whether to keep running in the system tray or quit (which stops every tunnel). Right-click the tray icon to quit later. The choice can be remembered (⚙ *Settings*).
-- **Notifications**: the host gets a system notification when a joiner connects, leaves, or is turned away because the share is full, unless Pinhole's window has the focus. They can be turned off in ⚙ *Settings*.
+- **Notifications**: the host gets a system notification when a joiner connects, leaves, or is turned away because the share is full, unless Pinhole's window has the focus. Repeats on the same share are grouped, one notification a minute at most for each kind. They can be turned off in ⚙ *Settings*.
 - **Your own relay** (optional): ⚙ *Settings* → *My own relay*, e.g. `https://relay.example.com`. The share code carries the host's relay, so both sides don't need the same setting.
 
 <p align="center">
