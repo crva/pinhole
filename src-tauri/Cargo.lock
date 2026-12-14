@@ -3509,6 +3509,7 @@ name = "pinhole"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
+ "blake3",
  "bytes",
  "iroh",
  "n0-future",

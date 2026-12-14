@@ -11,7 +11,7 @@
 //! iroh selects a relay path.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -25,7 +25,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
     endpoint::{
         Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig, RecvStream,
         SendStream, VarInt, presets,
@@ -93,6 +93,10 @@ const CLOSE_RELAY_PATH: u32 = 2;
 const CLOSE_BUSY: u32 = 3;
 const CLOSE_REPLACED: u32 = 4;
 const CLOSE_WRONG_CODE: u32 = 5;
+/// The host removed this joiner: don't reconnect on your own.
+const CLOSE_KICKED: u32 = 6;
+/// The host banned this joiner's key: refused until the share stops.
+const CLOSE_BANNED: u32 = 7;
 
 /// Token check answers: accepted, or valid code but no place left.
 const ACK_OK: u8 = 1;
@@ -136,6 +140,8 @@ pub enum ErrorKind {
     InvalidLimit,
     InvalidCode,
     InvalidRelay,
+    /// This share is already joined from here, and still connected or trying to.
+    AlreadyJoined,
     PortInUse,
     PortDenied,
     RelayUnreachable,
@@ -148,12 +154,19 @@ pub enum ErrorKind {
     Timeout,
     Closed,
     RelayPath,
+    /// Joiner: the host removed us; joining again works.
+    Kicked,
+    /// Joiner: the host banned us from this share.
+    Banned,
 }
 
 impl ErrorKind {
     /// The host said no: trying again can't help.
     fn is_final(self) -> bool {
-        matches!(self, ErrorKind::WrongCode | ErrorKind::Full)
+        matches!(
+            self,
+            ErrorKind::WrongCode | ErrorKind::Full | ErrorKind::Kicked | ErrorKind::Banned
+        )
     }
 }
 
@@ -284,6 +297,7 @@ impl Traffic {
 /// One peer connected to this tunnel (a joiner for the host, the host for a joiner).
 #[derive(Serialize)]
 pub struct ConnInfo {
+    /// The peer's full key: the UI shows its start, and passes it whole to `disconnect`.
     pub remote_id: String,
     /// "direct" or "relay"
     pub path: &'static str,
@@ -300,7 +314,7 @@ pub struct ConnInfo {
 impl ConnInfo {
     fn of(conn: &Connection, traffic: Traffic) -> Self {
         let mut info = ConnInfo {
-            remote_id: conn.remote_id().to_string().chars().take(10).collect(),
+            remote_id: conn.remote_id().to_string(),
             path: "relay",
             rtt_ms: None,
             direct_addr: None,
@@ -378,9 +392,27 @@ pub struct Tunnel {
     endpoint: Endpoint,
     shared: Arc<Shared>,
     cancel: CancellationToken,
+    /// Host only.
+    peers: Option<Arc<Peers>>,
+    /// Joiner only.
+    host: Option<EndpointId>,
 }
 
 impl Tunnel {
+    /// Host: disconnects the joiner whose key is `peer` (as in `ConnInfo::remote_id`).
+    /// `ban`: also refuse that key until the share stops. Nothing happens for a joiner's
+    /// tunnel or a malformed key.
+    pub fn disconnect(&self, peer: &str, ban: bool) {
+        if let (Some(peers), Ok(id)) = (&self.peers, peer.parse::<EndpointId>()) {
+            peers.disconnect(id, ban);
+        }
+    }
+
+    /// Joiner: the host's key, while this tunnel is connected or trying to be.
+    pub fn host(&self) -> Option<EndpointId> {
+        self.host.filter(|_| *lock(&self.shared.phase) != Phase::Failed)
+    }
+
     pub fn info(&self, id: u32) -> TunnelInfo {
         let mut conns = lock(&self.shared.conns);
         let mut closed_traffic = lock(&self.shared.closed_traffic);
@@ -502,7 +534,7 @@ fn start_share(endpoint: Endpoint, addr: EndpointAddr, proto: Proto, port: u16, 
     let cancel = CancellationToken::new();
     let peers = Arc::new(Peers {
         max: max_peers,
-        conns: Mutex::default(),
+        state: Mutex::default(),
     });
     let service = Arc::new(Service {
         port,
@@ -514,7 +546,7 @@ fn start_share(endpoint: Endpoint, addr: EndpointAddr, proto: Proto, port: u16, 
         proto,
         service,
         token,
-        peers,
+        peers: peers.clone(),
     };
     spawn_cancellable(&cancel, accept_loop(endpoint.clone(), host));
 
@@ -527,6 +559,8 @@ fn start_share(endpoint: Endpoint, addr: EndpointAddr, proto: Proto, port: u16, 
         endpoint,
         shared,
         cancel,
+        peers: Some(peers),
+        host: None,
     }
 }
 
@@ -571,31 +605,67 @@ impl Service {
 /// e.g. after a Wi-Fi drop) takes back its own place instead of needing a free one.
 struct Peers {
     max: usize,
-    conns: Mutex<HashMap<EndpointId, Connection>>,
+    state: Mutex<PeersState>,
+}
+
+#[derive(Default)]
+struct PeersState {
+    conns: HashMap<EndpointId, Connection>,
+    /// Refused until the share stops. Joining again keeps the same key (`joiner_key`).
+    banned: HashSet<EndpointId>,
+}
+
+/// The answer to a joiner with the right code.
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    Admitted,
+    Full,
+    Banned,
 }
 
 impl Peers {
-    /// Takes a place for `conn`, or returns false when the share is full.
-    fn admit(&self, conn: &Connection) -> bool {
-        let mut conns = lock(&self.conns);
+    /// Takes a place for `conn`, unless the share is full or its key banned.
+    fn admit(&self, conn: &Connection) -> Admission {
+        let mut state = lock(&self.state);
         let id = conn.remote_id();
-        if let Some(old) = conns.remove(&id) {
-            old.close(CLOSE_REPLACED.into(), b"reconnected");
-        } else if conns.len() >= self.max {
-            return false;
+        if state.banned.contains(&id) {
+            return Admission::Banned;
         }
-        conns.insert(id, conn.clone());
-        true
+        if let Some(old) = state.conns.remove(&id) {
+            old.close(CLOSE_REPLACED.into(), b"reconnected");
+        } else if state.conns.len() >= self.max {
+            return Admission::Full;
+        }
+        state.conns.insert(id, conn.clone());
+        Admission::Admitted
     }
 
     /// Frees `conn`'s place, unless a reconnection already took it over (or it had none).
     fn leave(&self, conn: &Connection) {
-        let mut conns = lock(&self.conns);
+        let conns = &mut lock(&self.state).conns;
         if conns
             .get(&conn.remote_id())
             .is_some_and(|c| c.stable_id() == conn.stable_id())
         {
             conns.remove(&conn.remote_id());
+        }
+    }
+
+    fn is_banned(&self, id: &EndpointId) -> bool {
+        lock(&self.state).banned.contains(id)
+    }
+
+    fn disconnect(&self, id: EndpointId, ban: bool) {
+        let mut state = lock(&self.state);
+        if ban {
+            state.banned.insert(id);
+        }
+        if let Some(conn) = state.conns.remove(&id) {
+            if ban {
+                conn.close(CLOSE_BANNED.into(), b"banned by the host");
+            } else {
+                conn.close(CLOSE_KICKED.into(), b"removed by the host");
+            }
         }
     }
 }
@@ -613,6 +683,11 @@ async fn accept_loop(endpoint: Endpoint, host: Host) {
         let cancel = host.cancel.clone();
         spawn_cancellable(&cancel, async move {
             let Ok(conn) = incoming.await else { return };
+            // A banned joiner coming back: no need to punch holes for it.
+            if host.peers.is_banned(&conn.remote_id()) {
+                conn.close(CLOSE_BANNED.into(), b"banned by the host");
+                return;
+            }
             let setup = async {
                 wait_direct(&conn).await?;
                 spawn_cancellable(&host.cancel, direct_watchdog(conn.clone()));
@@ -621,8 +696,12 @@ async fn accept_loop(endpoint: Endpoint, host: Host) {
                     .unwrap_or(Err(Problem::new(ErrorKind::Timeout)))
             };
             match setup.await {
-                Ok(true) => {}
-                Ok(false) => {
+                Ok(Admission::Admitted) => {}
+                Ok(Admission::Banned) => {
+                    conn.close(CLOSE_BANNED.into(), b"banned by the host");
+                    return;
+                }
+                Ok(Admission::Full) => {
                     *lock(&host.shared.refused) += 1;
                     // Let the joiner read the answer before closing.
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -653,20 +732,27 @@ async fn accept_loop(endpoint: Endpoint, host: Host) {
     }
 }
 
-/// Checks the token, then takes a joiner place. Ok(false): right code, share full.
-async fn server_handshake(conn: &Connection, host: &Host) -> Result<bool, Problem> {
+/// Checks the token, then takes a joiner place.
+async fn server_handshake(conn: &Connection, host: &Host) -> Result<Admission, Problem> {
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|_| closed(conn))?;
     let mut buf = [0u8; TOKEN_LEN];
     recv.read_exact(&mut buf).await.map_err(|_| closed(conn))?;
     if !bool::from(buf.ct_eq(&host.token)) {
         return Err(Problem::new(ErrorKind::WrongCode));
     }
-    let admitted = host.peers.admit(conn);
-    send.write_all(&[if admitted { ACK_OK } else { ACK_FULL }])
+    let admission = host.peers.admit(conn);
+    // Banned: no answer, the connection is closed with `CLOSE_BANNED` instead.
+    if admission != Admission::Banned {
+        send.write_all(&[if admission == Admission::Admitted {
+            ACK_OK
+        } else {
+            ACK_FULL
+        }])
         .await
         .map_err(|_| closed(conn))?;
-    send.finish().map_err(|_| closed(conn))?;
-    Ok(admitted)
+        send.finish().map_err(|_| closed(conn))?;
+    }
+    Ok(admission)
 }
 
 /// Concurrent streams are capped by QUIC (`MAX_TCP_STREAMS`, see `endpoint_builder`).
@@ -785,16 +871,35 @@ impl Local {
 /// Connect to a shared port and expose it on `127.0.0.1:local_port`
 /// (defaults to the host's port number). The host's relay comes from the ticket;
 /// `relay` is only this side's own home relay.
-pub async fn join(ticket: &str, local_port: Option<u16>, relay: Option<RelayUrl>) -> Result<Tunnel, Problem> {
+/// `identity`: this installation's secret, from which the joiner's key is derived (see
+/// `joiner_key`). `joined`: the hosts other tunnels are joined to (`Tunnel::host`).
+pub async fn join(
+    ticket: &str,
+    local_port: Option<u16>,
+    relay: Option<RelayUrl>,
+    identity: &[u8; 32],
+    joined: &[EndpointId],
+) -> Result<Tunnel, Problem> {
     let ticket = Ticket::decode(ticket)?;
+    // Both would use the same key, and each would take the other's place in turn.
+    if joined.contains(&ticket.addr.id) {
+        return Err(Problem::new(ErrorKind::AlreadyJoined));
+    }
     let port = local_port.unwrap_or(ticket.port);
     check_port(port)?;
     let local = Local::bind(ticket.proto, port).await?;
     let endpoint = endpoint_builder(relay)
+        .secret_key(joiner_key(identity, ticket.addr.id))
         .bind()
         .await
         .map_err(|e| Problem::with(ErrorKind::Network, e))?;
     start_join(endpoint, ticket, local)
+}
+
+/// The joiner's key for one share: the same every time this installation joins it, so
+/// a ban holds, but different for every host, so hosts can't tell they share a joiner.
+fn joiner_key(identity: &[u8; 32], host: EndpointId) -> SecretKey {
+    SecretKey::from_bytes(blake3::keyed_hash(identity, host.as_bytes()).as_bytes())
 }
 
 fn start_join(endpoint: Endpoint, ticket: Ticket, local: Local) -> Result<Tunnel, Problem> {
@@ -802,6 +907,7 @@ fn start_join(endpoint: Endpoint, ticket: Ticket, local: Local) -> Result<Tunnel
     let shared = Arc::new(Shared::new(Phase::Connecting));
     let cancel = CancellationToken::new();
     let proto = ticket.proto;
+    let host = ticket.addr.id;
     spawn_cancellable(
         &cancel,
         client_loop(endpoint.clone(), shared.clone(), cancel.clone(), ticket, local),
@@ -816,6 +922,8 @@ fn start_join(endpoint: Endpoint, ticket: Ticket, local: Local) -> Result<Tunnel
         endpoint,
         shared,
         cancel,
+        peers: None,
+        host: Some(host),
     })
 }
 
@@ -837,7 +945,14 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
                 }
                 lost_since = Some(Instant::now());
                 delay = RECONNECT_DELAY;
-                closed(&conn)
+                let problem = closed(&conn);
+                // The host removed or banned us: don't come back on our own.
+                if problem.kind.is_final() {
+                    shared.update(Phase::Failed, Some(problem));
+                    endpoint.close().await;
+                    return;
+                }
+                problem
             }
             Err(problem) => {
                 let retry = !problem.kind.is_final() && lost_since.is_some_and(|t| t.elapsed() < RECONNECT_FOR);
@@ -1074,6 +1189,8 @@ fn closed(conn: &Connection) -> Problem {
         (Some(CLOSE_WRONG_CODE), _) => ErrorKind::WrongCode,
         (Some(CLOSE_BUSY), _) => ErrorKind::Full,
         (Some(CLOSE_RELAY_PATH), _) => ErrorKind::RelayPath,
+        (Some(CLOSE_KICKED), _) => ErrorKind::Kicked,
+        (Some(CLOSE_BANNED), _) => ErrorKind::Banned,
         (_, Some(ConnectionError::TimedOut)) => ErrorKind::Timeout,
         _ => ErrorKind::Closed,
     };

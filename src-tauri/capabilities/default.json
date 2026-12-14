@@ -7,6 +7,7 @@
     "allow-share",
     "allow-join",
     "allow-stop",
+    "allow-disconnect",
     "allow-list",
     "allow-hide",
     "allow-quit",

@@ -3,11 +3,14 @@ mod tunnel;
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{
-        Mutex, MutexGuard, PoisonError,
+        Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
+
+use tauri::Manager;
 
 use tunnel::{Problem, Proto, Tunnel, TunnelInfo};
 
@@ -17,11 +20,17 @@ struct AppState {
     tunnels: Mutex<HashMap<u32, Tunnel>>,
     /// Set once quitting started: closes and exits then go through.
     quitting: AtomicBool,
+    /// This installation's secret, from which joiner keys are derived: see `load_identity`.
+    identity: OnceLock<[u8; 32]>,
 }
 
 impl AppState {
     fn tunnels(&self) -> MutexGuard<'_, HashMap<u32, Tunnel>> {
         self.tunnels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn identity(&self) -> &[u8; 32] {
+        self.identity.get_or_init(rand::random)
     }
 
     fn insert(&self, tunnel: Tunnel) -> TunnelInfo {
@@ -63,7 +72,9 @@ async fn join(
     local_port: Option<u16>,
     relay: Option<String>,
 ) -> Result<TunnelInfo, Problem> {
-    let tunnel = tunnel::join(&ticket, local_port, relay_of(relay.as_deref())?).await?;
+    let joined: Vec<_> = state.tunnels().values().filter_map(Tunnel::host).collect();
+    let relay = relay_of(relay.as_deref())?;
+    let tunnel = tunnel::join(&ticket, local_port, relay, state.identity(), &joined).await?;
     Ok(state.insert(tunnel))
 }
 
@@ -74,6 +85,28 @@ async fn stop(state: tauri::State<'_, AppState>, id: u32) -> Result<(), String> 
         tunnel.stop().await;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn disconnect(state: tauri::State<'_, AppState>, id: u32, peer: String, ban: bool) {
+    if let Some(tunnel) = state.tunnels().get(&id) {
+        tunnel.disconnect(&peer, ban);
+    }
+}
+
+/// The installation's secret, kept in the app's data folder so that joining a share
+/// again uses the same key (and a ban holds). Without a usable folder, a random one for
+/// this run.
+fn load_identity(dir: &Path) -> [u8; 32] {
+    let path = dir.join("identity.key");
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Ok(secret) = <[u8; 32]>::try_from(bytes.as_slice())
+    {
+        return secret;
+    }
+    let secret: [u8; 32] = rand::random();
+    let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, secret));
+    secret
 }
 
 #[tauri::command]
@@ -89,6 +122,9 @@ pub fn run() {
         .manage(AppState::default())
         .manage(tray::TrayMenu::default())
         .setup(|app| {
+            if let Ok(dir) = app.path().app_data_dir() {
+                let _ = app.state::<AppState>().identity.set(load_identity(&dir));
+            }
             tray::setup(app.handle());
             Ok(())
         })
@@ -97,6 +133,7 @@ pub fn run() {
             share,
             join,
             stop,
+            disconnect,
             list,
             tray::hide,
             tray::quit,

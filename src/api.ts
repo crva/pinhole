@@ -15,6 +15,7 @@ export interface Traffic {
 }
 
 export interface ConnInfo {
+  /** The peer's full key: show its start, pass it whole to `disconnect`. */
   remote_id: string;
   path: "direct" | "relay";
   rtt_ms: number | null;
@@ -32,13 +33,23 @@ export type SetupErrorKind =
   | "invalid_limit"
   | "invalid_code"
   | "invalid_relay"
+  | "already_joined"
   | "port_in_use"
   | "port_denied"
   | "relay_unreachable"
   | "network";
 
 /** Why a connection attempt failed (`TunnelInfo.problem`). */
-export type FailureKind = "no_direct" | "unreachable" | "wrong_code" | "full" | "timeout" | "closed" | "relay_path";
+export type FailureKind =
+  | "no_direct"
+  | "unreachable"
+  | "wrong_code"
+  | "full"
+  | "timeout"
+  | "closed"
+  | "relay_path"
+  | "kicked"
+  | "banned";
 
 /** `detail`: technical detail (English) or the value at fault, e.g. the port. */
 export interface Problem<K = SetupErrorKind | FailureKind> {
@@ -75,6 +86,8 @@ export const api = {
   join: (ticket: string, localPort: number | null) =>
     invoke<TunnelInfo>("join", { ticket, localPort, relay: getRelay() }),
   stop: (id: number) => invoke<void>("stop", { id }),
+  /** Host: disconnects one joiner (`ConnInfo.remote_id`); `ban` refuses it until the share stops. */
+  disconnect: (id: number, peer: string, ban: boolean) => invoke<void>("disconnect", { id, peer, ban }),
   list: () => invoke<TunnelInfo[]>("list"),
   /** Keeps the app running in the tray (hides the window). */
   hide: () => invoke<void>("hide"),
