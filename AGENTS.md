@@ -96,11 +96,11 @@ All of these, or the web view's call is silently refused:
 
 Pinhole's promise is direct-only, end-to-end encrypted forwarding to whoever holds the code. Don't weaken any of these without being asked:
 
-- No application byte, the token included, before a direct path is selected; a connection moving to the relay is closed (`direct_watchdog`).
+- No application byte before a direct path is selected, except the joiner's proof of the code (`join_proof`), which reveals nothing about the token. The token itself is never sent. A connection moving to the relay is closed (`direct_watchdog`).
 - The share code carries no IP address (`ticket_addr`).
-- The token is compared in constant time (`subtle`).
+- The proof is compared in constant time (`subtle`).
 - The joiner listens on `127.0.0.1` only; the host only forwards to its own loopback.
-- Caps on connections in setup, joiners, TCP streams and UDP flows.
+- Caps on connections in setup (one per source, `PROOF_TIMEOUT` without a proof), joiners, TCP streams and UDP flows.
 - Strict CSP in `tauri.conf.json` and a capability limited to the app's own commands. Inputs are validated again in Rust.
 
 ## Docs and releases

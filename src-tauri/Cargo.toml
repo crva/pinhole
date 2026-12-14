@@ -31,6 +31,10 @@ tauri-plugin-notification = "2"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
 
+[dev-dependencies]
+# A local relay server for the tests.
+iroh = { version = "1.4.1", features = ["test-utils"] }
+
 # https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

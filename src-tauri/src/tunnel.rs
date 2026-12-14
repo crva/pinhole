@@ -6,9 +6,10 @@
 //! into fragments when bigger than a datagram.
 //!
 //! Direct-only policy: the relay is only used for rendezvous (QUIC handshake and
-//! hole punching coordination). No application byte, the access token included, is
-//! exchanged until a direct path is selected, and a connection is closed as soon as
-//! iroh selects a relay path.
+//! hole punching coordination) and for the joiner's proof of the code, which reveals
+//! nothing about it (see `join_proof`). No other application byte is exchanged until a
+//! direct path is selected, and a connection is closed as soon as iroh selects a relay
+//! path. The access token itself never leaves either computer.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -27,8 +28,8 @@ use bytes::Bytes;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
     endpoint::{
-        Builder, ConnectError, ConnectingError, Connection, ConnectionError, PortmapperConfig, QuicTransportConfig,
-        RecvStream, SendStream, VarInt, default_relay_mode, presets,
+        Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr, PortmapperConfig,
+        QuicTransportConfig, RecvStream, SendStream, TransportErrorCode, VarInt, default_relay_mode, presets,
     },
 };
 use n0_future::StreamExt;
@@ -43,18 +44,27 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 /// v2: UDP packets bigger than a datagram are split into fragments.
-const ALPN: &[u8] = b"pinhole/tunnel/2";
+/// v3: the joiner proves it has the code as soon as it connects (see `join_proof`).
+const ALPN: &[u8] = b"pinhole/tunnel/3";
 const TICKET_PREFIX: &str = "ph1_";
 /// A real code is ~150 characters; anything much longer is not one.
 const MAX_TICKET_LEN: usize = 2048;
 const TOKEN_LEN: usize = 16;
+const PROOF_LEN: usize = 32;
+/// TLS exporter label for the connection secret the proof is bound to.
+const PROOF_LABEL: &[u8] = b"pinhole join proof";
+/// BLAKE3 key derivation context: turns the token into the proof's key.
+const PROOF_CONTEXT: &str = "pinhole 2026-12-14 join proof";
 /// How long the host gets to come online with a relay before sharing fails.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the joiner waits for the host to answer through the relay.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long hole punching gets before we give up.
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// Token exchange, once the direct path is up.
+/// From a connection's first packet: time to finish the QUIC handshake and send the
+/// proof of the code. A sender without the code holds a setup slot this long at most.
+const PROOF_TIMEOUT: Duration = Duration::from_secs(5);
+/// The host's answer (place or share full), once the direct path is up.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The joiner's first byte on a new TCP stream.
 const STREAM_HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -68,7 +78,8 @@ const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 /// Highest joiner limit a share can be given (the user picks 1 by default).
 /// Mirrored by `MAX_LIMIT` in src/components/ShareForm.tsx.
 pub const MAX_PEERS: usize = 16;
-/// Connections still in hole punching / token check, per share.
+/// Connections still in hole punching / token check, per share, at most one per source
+/// (see `Source`).
 const MAX_PENDING: usize = 8;
 /// Concurrent TCP connections per peer (enforced by QUIC on the host, by a semaphore on the joiner).
 const MAX_TCP_STREAMS: u32 = 128;
@@ -159,6 +170,8 @@ pub enum ErrorKind {
     Unreachable,
     WrongCode,
     Full,
+    /// The host refused to start the connection: its setup slots were taken. Retried.
+    Busy,
     Timeout,
     Closed,
     RelayPath,
@@ -770,28 +783,99 @@ impl Peers {
     }
 }
 
+/// Where a connection in setup comes from: one source holds at most one setup slot, so
+/// a single address can't take them all and lock joiners out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Source {
+    /// Direct: the sender's IP, whatever the port. IPv6 by /64, the block a single home
+    /// or server usually gets.
+    Ip(IpAddr),
+    /// Through a relay: the sender's key, which the relay checked. Joiners always arrive
+    /// this way first (the code holds no IP), and joiners on the same relay stay apart.
+    /// Keys are free to make, and our ID shows in any direct handshake: what limits a
+    /// flood through the relay is `PROOF_TIMEOUT`.
+    Relayed(EndpointId),
+    Other,
+}
+
+impl Source {
+    fn of(addr: &IncomingAddr) -> Self {
+        match addr {
+            IncomingAddr::Ip(a) => Source::Ip(match a.ip().to_canonical() {
+                IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX))),
+                ip => ip,
+            }),
+            IncomingAddr::Relay { endpoint_id, .. } => Source::Relayed(*endpoint_id),
+            _ => Source::Other,
+        }
+    }
+}
+
+/// The sources of the connections in setup.
+#[derive(Default)]
+struct Setups(Mutex<HashSet<Source>>);
+
+/// A setup slot, given back when dropped.
+struct SetupSlot {
+    setups: Arc<Setups>,
+    source: Source,
+}
+
+impl Setups {
+    fn take(self: &Arc<Self>, source: Source) -> Option<SetupSlot> {
+        let mut sources = lock(&self.0);
+        (sources.len() < MAX_PENDING && sources.insert(source)).then(|| SetupSlot {
+            setups: self.clone(),
+            source,
+        })
+    }
+}
+
+impl Drop for SetupSlot {
+    fn drop(&mut self) {
+        lock(&self.setups.0).remove(&self.source);
+    }
+}
+
 async fn accept_loop(endpoint: Endpoint, host: Host) {
     // Anyone who finds our IP and port can open a QUIC connection with our ALPN, code
     // or not: cap the connections in setup. Authenticated joiners are capped by `Peers`.
-    let pending = Arc::new(Semaphore::new(MAX_PENDING));
+    let setups = Arc::new(Setups::default());
     while let Some(incoming) = endpoint.accept().await {
-        let Ok(setup_slot) = pending.clone().try_acquire_owned() else {
+        let addr = incoming.remote_addr();
+        // A direct sender first proves it receives at its address (a QUIC retry, one more
+        // round trip): otherwise spoofed packets could take slots in other addresses' names.
+        if matches!(addr, IncomingAddr::Ip(_)) && !incoming.remote_addr_validated() {
+            if let Err(e) = incoming.retry() {
+                e.into_incoming().refuse();
+            }
+            continue;
+        }
+        let Some(setup_slot) = setups.take(Source::of(&addr)) else {
             incoming.refuse();
             continue;
         };
         let host = host.clone();
         let cancel = host.cancel.clone();
         spawn_cancellable(&cancel, async move {
-            let Ok(conn) = incoming.await else { return };
-            // A banned joiner coming back: no need to punch holes for it.
+            // Until the code is proven, the slot is held for `PROOF_TIMEOUT` at most, QUIC
+            // handshake included: someone without the code can't keep it for long.
+            let deadline = tokio::time::Instant::now() + PROOF_TIMEOUT;
+            let Ok(Ok(conn)) = tokio::time::timeout_at(deadline, incoming.into_future()).await else {
+                return;
+            };
+            // A banned joiner coming back: no need to check its proof or punch holes for it.
             if host.peers.is_banned(&conn.remote_id()) {
                 conn.close(CLOSE_BANNED.into(), b"banned by the host");
                 return;
             }
             let setup = async {
+                let answer = tokio::time::timeout_at(deadline, check_proof(&conn, &host.token))
+                    .await
+                    .unwrap_or(Err(Problem::new(ErrorKind::Timeout)))?;
                 wait_direct(&conn).await?;
                 spawn_cancellable(&host.cancel, direct_watchdog(conn.clone()));
-                tokio::time::timeout(HANDSHAKE_TIMEOUT, server_handshake(&conn, &host))
+                tokio::time::timeout(HANDSHAKE_TIMEOUT, admit(&conn, &host, answer))
                     .await
                     .unwrap_or(Err(Problem::new(ErrorKind::Timeout)))
             };
@@ -838,16 +922,21 @@ async fn accept_loop(endpoint: Endpoint, host: Host) {
     }
 }
 
-/// Checks the token, then takes a joiner place.
-async fn server_handshake(conn: &Connection, host: &Host) -> Result<Admission, Problem> {
-    let (mut send, mut recv) = conn.accept_bi().await.map_err(|_| closed(conn))?;
-    let mut buf = [0u8; TOKEN_LEN];
-    recv.read_exact(&mut buf).await.map_err(|_| closed(conn))?;
-    if !bool::from(buf.ct_eq(&host.token)) {
+/// Reads the proof of the code the joiner sends first. Returns the stream to answer on.
+async fn check_proof(conn: &Connection, token: &[u8; TOKEN_LEN]) -> Result<SendStream, Problem> {
+    let (send, mut recv) = conn.accept_bi().await.map_err(|_| closed(conn))?;
+    let mut proof = [0u8; PROOF_LEN];
+    recv.read_exact(&mut proof).await.map_err(|_| closed(conn))?;
+    if !bool::from(proof.ct_eq(&join_proof(conn, token)?)) {
         return Err(Problem::new(ErrorKind::WrongCode));
     }
+    Ok(send)
+}
+
+/// Takes a joiner place and says so. Banned: no answer, the connection is closed with
+/// `CLOSE_BANNED` instead.
+async fn admit(conn: &Connection, host: &Host, mut send: SendStream) -> Result<Admission, Problem> {
     let admission = host.peers.admit(conn);
-    // Banned: no answer, the connection is closed with `CLOSE_BANNED` instead.
     if admission != Admission::Banned {
         send.write_all(&[if admission == Admission::Admitted {
             ACK_OK
@@ -1155,6 +1244,7 @@ fn start_join(endpoint: Endpoint, ticket: Ticket, local: Local) -> Result<Tunnel
 /// backoff for `RECONNECT_FOR`. Giving up releases the local port. Never falls back
 /// to the relay.
 async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: CancellationToken, ticket: Ticket, local: Local) {
+    let started = Instant::now();
     let mut lost_since: Option<Instant> = None;
     let mut delay = RECONNECT_DELAY;
     loop {
@@ -1182,7 +1272,9 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
                 problem
             }
             Err(problem) => {
-                let retry = !problem.kind.is_final() && lost_since.is_some_and(|t| t.elapsed() < RECONNECT_FOR);
+                // A busy host is retried from the first attempt: its setup slots free up within seconds.
+                let since = lost_since.or((problem.kind == ErrorKind::Busy).then_some(started));
+                let retry = !problem.kind.is_final() && since.is_some_and(|t| t.elapsed() < RECONNECT_FOR);
                 if !retry {
                     shared.update(Phase::Failed, Some(problem));
                     endpoint.close().await;
@@ -1191,7 +1283,12 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
                 problem
             }
         };
-        shared.update(Phase::Reconnecting, Some(problem));
+        let phase = if lost_since.is_some() {
+            Phase::Reconnecting
+        } else {
+            Phase::Connecting
+        };
+        shared.update(phase, Some(problem));
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(RECONNECT_DELAY_MAX);
     }
@@ -1200,14 +1297,20 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
 async fn connect(endpoint: &Endpoint, ticket: &Ticket, cancel: &CancellationToken) -> Result<Connection, Problem> {
     let conn = match tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(ticket.addr.clone(), ALPN)).await {
         Err(_) => return Err(Problem::new(ErrorKind::Unreachable)),
-        Ok(Err(e)) => return Err(Problem::with(ErrorKind::Unreachable, connect_detail(e))),
+        Ok(Err(e)) => return Err(connect_problem(e)),
         Ok(Ok(conn)) => conn,
     };
     let setup = async {
+        // Prove the code first, through the relay: the host drops connections without it.
+        let (mut send, mut recv) = conn.open_bi().await.map_err(|_| closed(&conn))?;
+        send.write_all(&join_proof(&conn, &ticket.token)?)
+            .await
+            .map_err(|_| closed(&conn))?;
+        send.finish().map_err(|_| closed(&conn))?;
         wait_direct(&conn).await?;
-        // Watch from here on: not even the token may cross the relay.
+        // Watch from here on: nothing else may cross the relay.
         spawn_cancellable(cancel, direct_watchdog(conn.clone()));
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, client_handshake(&conn, &ticket.token))
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, read_answer(&conn, &mut recv))
             .await
             .unwrap_or(Err(Problem::new(ErrorKind::Timeout)))
     };
@@ -1218,10 +1321,7 @@ async fn connect(endpoint: &Endpoint, ticket: &Ticket, cancel: &CancellationToke
     Ok(conn)
 }
 
-async fn client_handshake(conn: &Connection, token: &[u8; TOKEN_LEN]) -> Result<(), Problem> {
-    let (mut send, mut recv) = conn.open_bi().await.map_err(|_| closed(conn))?;
-    send.write_all(token).await.map_err(|_| closed(conn))?;
-    send.finish().map_err(|_| closed(conn))?;
+async fn read_answer(conn: &Connection, recv: &mut RecvStream) -> Result<(), Problem> {
     let mut ack = [0u8; 1];
     // A wrong code: the host closes the connection with `CLOSE_WRONG_CODE` instead of answering.
     recv.read_exact(&mut ack).await.map_err(|_| closed(conn))?;
@@ -1386,6 +1486,18 @@ fn configure(builder: Builder) -> Builder {
     builder.transport_config(transport)
 }
 
+/// Proof that the joiner has the code, bound to this connection: a hash keyed with the
+/// token over a secret both ends derive from the connection's TLS session (RFC 5705).
+/// It reveals nothing about the token, so it may cross the relay, and is worthless on
+/// any other connection.
+fn join_proof(conn: &Connection, token: &[u8; TOKEN_LEN]) -> Result<[u8; PROOF_LEN], Problem> {
+    let mut binding = [0u8; 32];
+    conn.export_keying_material(&mut binding, PROOF_LABEL, b"")
+        .map_err(|e| Problem::with(ErrorKind::Closed, format!("{e:?}")))?;
+    let key = blake3::derive_key(PROOF_CONTEXT, token);
+    Ok(*blake3::keyed_hash(&key, &binding).as_bytes())
+}
+
 /// Resolves once a direct (IP) path carries the connection's data.
 async fn wait_direct(conn: &Connection) -> Result<(), Problem> {
     let mut paths = conn.paths_stream();
@@ -1452,15 +1564,22 @@ fn close_detail(reason: ConnectionError) -> String {
     }
 }
 
-fn connect_detail(e: ConnectError) -> String {
-    match e {
+fn connect_problem(e: ConnectError) -> Problem {
+    let reason = match e {
         ConnectError::Connection { source, .. }
         | ConnectError::Connecting {
             source: ConnectingError::ConnectionError { source, .. },
             ..
-        } => close_detail(source),
-        other => other.to_string(),
-    }
+        } => source,
+        other => return Problem::with(ErrorKind::Unreachable, other),
+    };
+    let kind = match &reason {
+        ConnectionError::ConnectionClosed(c) if c.error_code == TransportErrorCode::CONNECTION_REFUSED => {
+            ErrorKind::Busy
+        }
+        _ => ErrorKind::Unreachable,
+    };
+    Problem::with(kind, close_detail(reason))
 }
 
 /// Copies both ways until both directions finish or the connection closes (an idle

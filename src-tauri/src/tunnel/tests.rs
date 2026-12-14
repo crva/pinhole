@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use iroh::{RelayMode, SecretKey};
+use iroh::{RelayMap, RelayMode, SecretKey, test_utils::run_relay_server, tls::CaTlsConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
@@ -527,6 +527,226 @@ async fn wrong_token_is_refused() {
     assert_eq!(host.info(1).problem.map(|p| p.kind), Some(ErrorKind::WrongCode));
 
     guest.stop().await;
+    host.stop().await;
+}
+
+#[test]
+fn setup_sources() {
+    let ip = |addr: &str| Source::of(&IncomingAddr::Ip(addr.parse().unwrap()));
+    // An address is one source whatever the port; IPv4 written as IPv6 is the same address.
+    assert_eq!(ip("203.0.113.5:1000"), ip("203.0.113.5:2000"));
+    assert_eq!(ip("[::ffff:203.0.113.5]:1000"), ip("203.0.113.5:1000"));
+    assert_ne!(ip("203.0.113.5:1000"), ip("203.0.113.6:1000"));
+    // IPv6: one /64 is one source.
+    assert_eq!(ip("[2001:db8:1:2::1]:1"), ip("[2001:db8:1:2:ffff::9]:2"));
+    assert_ne!(ip("[2001:db8:1:2::1]:1"), ip("[2001:db8:1:3::1]:1"));
+    // Through a relay: one source per joiner, not per relay.
+    let url: RelayUrl = "https://relay.example.org./".parse().unwrap();
+    let relayed = |seed: u8| {
+        Source::of(&IncomingAddr::Relay {
+            url: url.clone(),
+            endpoint_id: SecretKey::from_bytes(&[seed; 32]).public(),
+        })
+    };
+    assert_eq!(relayed(1), relayed(1));
+    assert_ne!(relayed(1), relayed(2));
+}
+
+/// Opens a connection like someone who found the host's address, then sends nothing,
+/// keeping a setup slot until the token timeout.
+async fn hold_setup_slot(endpoint: &Endpoint, addr: EndpointAddr) -> Result<Connection, Problem> {
+    endpoint.connect(addr, ALPN).await.map_err(connect_problem)
+}
+
+// macOS only has 127.0.0.1 on loopback.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn one_address_cant_take_every_setup_slot() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let host = local_share(Proto::Tcp, server.local_addr().unwrap().port()).await;
+    let addr = ticket_of(&host).addr;
+
+    let other_address = || async {
+        configure(Endpoint::builder(presets::Minimal))
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.2:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    };
+    let mut held = Vec::new();
+    for i in 0..MAX_PENDING {
+        let endpoint = other_address().await;
+        let attempt = hold_setup_slot(&endpoint, addr.clone()).await;
+        if i == 0 {
+            assert!(attempt.is_ok(), "the first connection gets a slot: {attempt:?}");
+        } else {
+            assert_eq!(
+                attempt.as_ref().unwrap_err().kind,
+                ErrorKind::Busy,
+                "connection {i} from the same address"
+            );
+        }
+        held.push((endpoint, attempt));
+    }
+
+    // A joiner from another address still gets in.
+    let guest = local_join(ticket_of(&host)).await;
+    wait_for(&guest, "the joiner to connect", |i| i.phase == Phase::Connected).await;
+
+    // A joiner from the busy address is told so, and gets in once the slot is free.
+    let local = Local::bind(Proto::Tcp, 0).await.unwrap();
+    let second = start_join(other_address().await, ticket_of(&host), local).unwrap();
+    wait_for(&second, "the joiner to hear the host is busy", |i| {
+        i.phase == Phase::Connecting && i.problem.as_ref().map(|p| p.kind) == Some(ErrorKind::Busy)
+    })
+    .await;
+    for (_, conn) in held.iter().filter_map(|(e, c)| Some((e, c.as_ref().ok()?))) {
+        conn.close(0u32.into(), b"done");
+    }
+    wait_for(&second, "the joiner to retry and connect", |i| {
+        i.phase == Phase::Connected
+    })
+    .await;
+
+    second.stop().await;
+    guest.stop().await;
+    host.stop().await;
+}
+
+/// An endpoint on 127.0.0.1 that reaches others through `relay` first, like a real joiner.
+async fn relay_endpoint(relay: &RelayMap, alpn: bool) -> Endpoint {
+    let mut builder = configure(Endpoint::builder(presets::Minimal))
+        .relay_mode(RelayMode::Custom(relay.clone()))
+        .ca_tls_config(CaTlsConfig::insecure_skip_verify())
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap();
+    if alpn {
+        builder = builder.alpns(vec![ALPN.to_vec()]);
+    }
+    builder.bind().await.unwrap()
+}
+
+#[tokio::test]
+async fn joiners_on_the_same_relay_dont_block_each_other() {
+    let (relay, url, _relay) = run_relay_server().await.unwrap();
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = relay_endpoint(&relay, true).await;
+    tokio::time::timeout(Duration::from_secs(10), endpoint.online())
+        .await
+        .unwrap();
+    // Like a real code: the relay only.
+    let addr = EndpointAddr::from_parts(endpoint.id(), [TransportAddr::Relay(url)]);
+    let host = start_share(
+        endpoint,
+        addr.clone(),
+        Proto::Tcp,
+        server.local_addr().unwrap().port(),
+        MAX_PEERS,
+        Arc::new(|_| {}),
+    );
+
+    // Several connections in setup through the same relay, from the same IP.
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let endpoint = relay_endpoint(&relay, false).await;
+        let conn = hold_setup_slot(&endpoint, addr.clone())
+            .await
+            .expect("each gets its own slot");
+        held.push((endpoint, conn));
+    }
+
+    let local = Local::bind(Proto::Tcp, 0).await.unwrap();
+    let guest = start_join(relay_endpoint(&relay, false).await, ticket_of(&host), local).unwrap();
+    wait_for(&guest, "the joiner to connect", |i| i.phase == Phase::Connected).await;
+
+    guest.stop().await;
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn connections_without_the_code_lose_their_slot_fast() {
+    let (relay, url, _relay) = run_relay_server().await.unwrap();
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = relay_endpoint(&relay, true).await;
+    tokio::time::timeout(Duration::from_secs(10), endpoint.online())
+        .await
+        .unwrap();
+    let addr = EndpointAddr::from_parts(endpoint.id(), [TransportAddr::Relay(url)]);
+    let host = start_share(
+        endpoint,
+        addr.clone(),
+        Proto::Tcp,
+        server.local_addr().unwrap().port(),
+        MAX_PEERS,
+        Arc::new(|_| {}),
+    );
+
+    // Every setup slot taken through the relay, with throwaway keys and no proof.
+    let mut held = Vec::new();
+    for _ in 0..MAX_PENDING {
+        let endpoint = relay_endpoint(&relay, false).await;
+        let conn = hold_setup_slot(&endpoint, addr.clone()).await.unwrap();
+        held.push((endpoint, conn));
+    }
+
+    let local = Local::bind(Proto::Tcp, 0).await.unwrap();
+    let guest = start_join(relay_endpoint(&relay, false).await, ticket_of(&host), local).unwrap();
+    wait_for(&guest, "the joiner to hear the host is busy", |i| {
+        i.problem.as_ref().map(|p| p.kind) == Some(ErrorKind::Busy)
+    })
+    .await;
+    // The host drops them within seconds (it took up to 20 before the proof)...
+    tokio::time::timeout(Duration::from_secs(8), async {
+        for (_, conn) in &held {
+            conn.closed().await;
+        }
+    })
+    .await
+    .expect("connections without the code are dropped");
+    // ...and the joiner, retrying, gets in.
+    wait_for(&guest, "the joiner to connect", |i| i.phase == Phase::Connected).await;
+
+    guest.stop().await;
+    host.stop().await;
+}
+
+/// Sends `proof` as the first stream, like a joiner. Returns the stream the answer comes on.
+async fn send_proof(conn: &Connection, proof: &[u8]) -> RecvStream {
+    let (mut send, recv) = conn.open_bi().await.unwrap();
+    send.write_all(proof).await.unwrap();
+    send.finish().unwrap();
+    recv
+}
+
+#[tokio::test]
+async fn proof_only_works_on_its_own_connection() {
+    let host = local_share(Proto::Tcp, 9).await;
+    let ticket = ticket_of(&host);
+
+    // A client of our own making is let in with the right proof.
+    let first = local_endpoint(false).await;
+    let conn = hold_setup_slot(&first, ticket.addr.clone()).await.unwrap();
+    let copied = join_proof(&conn, &ticket.token).unwrap();
+    let mut answer = send_proof(&conn, &copied).await;
+    let mut ack = [0u8; 1];
+    answer.read_exact(&mut ack).await.unwrap();
+    assert_eq!(ack[0], ACK_OK);
+
+    // The same proof on another connection, or a made-up one, is refused at once.
+    for proof in [copied, [0u8; PROOF_LEN]] {
+        let other = local_endpoint(false).await;
+        let conn = hold_setup_slot(&other, ticket.addr.clone()).await.unwrap();
+        send_proof(&conn, &proof).await;
+        tokio::time::timeout(Duration::from_secs(1), conn.closed())
+            .await
+            .expect("refused before the proof deadline");
+        assert_eq!(closed(&conn).kind, ErrorKind::WrongCode);
+    }
+
     host.stop().await;
 }
 

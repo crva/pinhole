@@ -49,6 +49,7 @@ export type FailureKind =
   | "unreachable"
   | "wrong_code"
   | "full"
+  | "busy"
   | "timeout"
   | "closed"
   | "relay_path"
