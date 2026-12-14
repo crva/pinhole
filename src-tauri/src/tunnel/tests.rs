@@ -545,7 +545,7 @@ async fn connections_without_the_code_lose_their_slot_fast() {
     })
     .await;
     // The host drops them within seconds (it took up to 20 before the proof)...
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(8), async {
         for (_, conn) in &held {
             conn.closed().await;
         }

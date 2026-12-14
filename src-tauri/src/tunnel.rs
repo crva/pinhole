@@ -62,7 +62,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// From a connection's first packet: time to finish the QUIC handshake and send the
 /// proof of the code. A sender without the code holds a setup slot this long at most.
-const PROOF_TIMEOUT: Duration = Duration::from_secs(3);
+const PROOF_TIMEOUT: Duration = Duration::from_secs(5);
 /// The host's answer (place or share full), once the direct path is up.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The joiner's first byte on a new TCP stream.
