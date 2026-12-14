@@ -27,8 +27,8 @@ use bytes::Bytes;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
     endpoint::{
-        Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig, RecvStream,
-        SendStream, VarInt, presets,
+        Builder, ConnectError, ConnectingError, Connection, ConnectionError, PortmapperConfig, QuicTransportConfig,
+        RecvStream, SendStream, VarInt, presets,
     },
 };
 use n0_future::StreamExt;
@@ -1305,7 +1305,10 @@ pub fn parse_relay(url: &str) -> Result<RelayUrl, Problem> {
 }
 
 fn endpoint_builder(relay: Option<RelayUrl>) -> Builder {
-    let mut builder = configure(Endpoint::builder(presets::N0));
+    // No UPnP/NAT-PMP/PCP: the router is never asked to open a port, which would make
+    // this computer reachable from the internet for as long as Pinhole runs. Hole
+    // punching needs no help from the router.
+    let mut builder = configure(Endpoint::builder(presets::N0)).portmapper_config(PortmapperConfig::Disabled);
     if let Some(url) = relay {
         builder = builder.relay_mode(RelayMode::custom([url]));
     }
