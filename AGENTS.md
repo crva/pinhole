@@ -87,7 +87,7 @@ All of these, or the web view's call is silently refused:
 
 ## Testing
 
-- Rust tests live in `src-tauri/src/tunnel/tests.rs`. Share/join tests run over loopback with relay-less endpoints (`local_share`, `local_join`): no network needed. Add one for every behavior change in `tunnel.rs`.
+- Rust tests live in `src-tauri/src/tunnel/tests.rs`. Share/join tests run over loopback with relay-less endpoints (`local_share`, `local_join`), or with a relay run in the test (iroh's `test-utils`) when the relay matters: no network needed. Add one for every behavior change in `tunnel.rs`.
 - Wait on state with `wait_for`, never with fixed sleeps.
 - The frontend has no test runner: `tsc`, `npm run build` and a look in demo mode are the checks.
 - Hole punching, relays and real NATs can only be tested on two machines: say so when a change depends on them.

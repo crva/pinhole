@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1336" width="1200" height="1336" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1400" width="1200" height="1400" role="img" aria-labelledby="title desc">
   <title id="title">How Pinhole works</title>
-  <desc id="desc">Sequence diagram: the host generates a share code locally, both PCs meet through a relay (n0's public ones by default, or your own), punch a direct path, authenticate with the token over that direct path (which also takes a joiner place), then forward TCP streams and UDP datagrams directly (UDP packets too big for one datagram are split into pieces). The relay path stays on standby with encrypted keepalives only.</desc>
+  <desc id="desc">Sequence diagram: the host generates a share code locally, both PCs meet through a relay (n0's public ones by default, or your own), the joiner proves it has the code with a proof bound to the connection (the token itself is never sent), they punch a direct path, the host gives the joiner a place, then TCP streams and UDP datagrams are forwarded directly (UDP packets too big for one datagram are split into pieces). The relay path stays on standby with encrypted keepalives only.</desc>
   <style>
     svg {
       --bg: #ffffff; --fg: #0f172a; --muted: #5b6472; --line: #cbd5e1; --band: #f6f7f9;
@@ -55,7 +55,7 @@
     <marker id="m-oob" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path class="f-oob" d="M0,0 L10,5 L0,10 z"/></marker>
   </defs>
 
-  <rect class="bg" width="1200" height="1336"/>
+  <rect class="bg" width="1200" height="1400"/>
 
   <!-- Header -->
   <text class="h1" x="40" y="56">How Pinhole works</text>
@@ -71,16 +71,16 @@
 
   <!-- Phase bands -->
   <rect class="band" x="40" y="190" width="1120" height="160" rx="14"/>
-  <rect class="band" x="40" y="362" width="1120" height="262" rx="14"/>
-  <rect class="band" x="40" y="636" width="1120" height="134" rx="14"/>
-  <rect class="band" x="40" y="782" width="1120" height="100" rx="14"/>
-  <rect class="band" x="40" y="894" width="1120" height="234" rx="14"/>
+  <rect class="band" x="40" y="362" width="1120" height="326" rx="14"/>
+  <rect class="band" x="40" y="700" width="1120" height="134" rx="14"/>
+  <rect class="band" x="40" y="846" width="1120" height="100" rx="14"/>
+  <rect class="band" x="40" y="958" width="1120" height="234" rx="14"/>
 
   <!-- Lifelines -->
-  <line class="life" x1="200" y1="170" x2="200" y2="1128"/>
-  <line class="life" x1="1000" y1="170" x2="1000" y2="1128"/>
-  <line class="life" x1="600" y1="170" x2="600" y2="624"/>
-  <line class="life-faint" x1="600" y1="636" x2="600" y2="1128"/>
+  <line class="life" x1="200" y1="170" x2="200" y2="1192"/>
+  <line class="life" x1="1000" y1="170" x2="1000" y2="1192"/>
+  <line class="life" x1="600" y1="170" x2="600" y2="688"/>
+  <line class="life-faint" x1="600" y1="700" x2="600" y2="1192"/>
 
   <!-- Lanes -->
   <rect class="lane" x="60" y="110" width="280" height="60" rx="12"/>
@@ -104,7 +104,7 @@
 
   <rect class="oob-box" x="400" y="236" width="400" height="56" rx="10"/>
   <text class="t mono" x="600" y="259" text-anchor="middle">ph1_&lt;base64url&gt;</text>
-  <text class="m" x="600" y="280" text-anchor="middle">host public key · relay URL · tcp/udp · port · 16-byte token</text>
+  <text class="m" x="600" y="280" text-anchor="middle">host public key · relay URL · tcp/udp/both · port · 16-byte token</text>
 
   <line class="a-oob" x1="200" y1="312" x2="996" y2="312" marker-end="url(#m-oob)"/>
   <text class="m halo" x="600" y="338" text-anchor="middle">you send it to the joiner · no IP address inside · the relay never sees it</text>
@@ -125,10 +125,16 @@
   <text class="t halo" x="600" y="524" text-anchor="middle">QUIC + TLS 1.3 handshake: the host proves it owns key X</text>
   <text class="m halo" x="600" y="556" text-anchor="middle">the key is pinned by the code, so the relay cannot impersonate the host</text>
 
-  <line class="a-relay" x1="204" y1="596" x2="996" y2="596" marker-start="url(#m-relay)" marker-end="url(#m-relay)"/>
+  <line class="a-relay" x1="1000" y1="596" x2="204" y2="596" marker-end="url(#m-relay)"/>
   <circle class="hop" cx="600" cy="596" r="6"/>
-  <text class="t halo" x="600" y="584" text-anchor="middle">IP addresses + hole punching coordination, inside the encrypted connection</text>
+  <text class="t halo" x="600" y="584" text-anchor="middle">proof of the code: a hash of the token and this connection’s secret</text>
+  <text class="m halo" x="600" y="616" text-anchor="middle">useless on any other connection, the token itself is never sent · wrong proof → closed at once, none within 5 s → closed</text>
 
+  <line class="a-relay" x1="204" y1="660" x2="996" y2="660" marker-start="url(#m-relay)" marker-end="url(#m-relay)"/>
+  <circle class="hop" cx="600" cy="660" r="6"/>
+  <text class="t halo" x="600" y="648" text-anchor="middle">IP addresses + hole punching coordination, inside the encrypted connection</text>
+
+  <g transform="translate(0 64)">
   <!-- 3. Direct path -->
   <circle class="badge" cx="72" cy="659" r="13"/>
   <text class="badge-n" x="72" y="663.5" text-anchor="middle">3</text>
@@ -136,22 +142,22 @@
 
   <line class="a-direct" x1="206" y1="708" x2="994" y2="708" marker-start="url(#m-direct)" marker-end="url(#m-direct)"/>
   <text class="b halo" x="600" y="696" text-anchor="middle">direct QUIC connection over UDP</text>
-  <text class="m halo" x="600" y="734" text-anchor="middle">Nothing else is sent until this direct path is selected.</text>
+  <text class="m halo" x="600" y="734" text-anchor="middle">Apart from the proof, nothing is sent until this direct path is selected.</text>
   <text class="m halo" x="600" y="753" text-anchor="middle">No direct path within 20 s → the attempt fails, there is no relay fallback. After a drop, the joiner retries steps 2–4 for up to 5 min.</text>
 
   <!-- 4. Authentication -->
   <circle class="badge" cx="72" cy="805" r="13"/>
   <text class="badge-n" x="72" y="809.5" text-anchor="middle">4</text>
-  <text class="step-t halo" x="94" y="810">Authentication<tspan class="step-s" dx="10">· and the joiner limit</tspan></text>
+  <text class="step-t halo" x="94" y="810">Joiner place<tspan class="step-s" dx="10">· the joiner limit, over the direct path</tspan></text>
 
-  <line class="a-direct" x1="1000" y1="840" x2="206" y2="840" marker-end="url(#m-direct)"/>
-  <text class="t halo" x="600" y="828" text-anchor="middle">16-byte token from the code, over the direct path only</text>
-  <text class="m halo" x="600" y="864" text-anchor="middle">checked in constant time → the host takes a joiner place, or answers “share full” · wrong token → closed</text>
+  <line class="a-direct" x1="200" y1="840" x2="994" y2="840" marker-end="url(#m-direct)"/>
+  <text class="t halo" x="600" y="828" text-anchor="middle">the host gives the joiner a place, or answers “share full”</text>
+  <text class="m halo" x="600" y="864" text-anchor="middle">a joiner that reconnects gets its own place back · a banned joiner is closed before any of this</text>
 
   <!-- 5. Forwarding -->
   <circle class="badge" cx="72" cy="917" r="13"/>
   <text class="badge-n" x="72" y="921.5" text-anchor="middle">5</text>
-  <text class="step-t halo" x="94" y="922">Forwarding<tspan class="step-s" dx="10">· same port by default, localhost only</tspan></text>
+  <text class="step-t halo" x="94" y="922">Forwarding<tspan class="step-s" dx="10">· TCP, UDP or both, same port by default, localhost only</tspan></text>
 
   <rect class="direct-box" x="60" y="940" width="280" height="116" rx="12"/>
   <text class="b" x="78" y="966">Your server</text>
@@ -199,5 +205,6 @@
   <text class="t" x="820" y="1230">• stopping the share kills the code</text>
   <text class="t" x="820" y="1254">• 1 joiner at a time by default (max 16)</text>
   <text class="m" x="834" y="1274">128 TCP connections, 64 UDP flows per joiner</text>
-  <text class="t" x="820" y="1300">• 8 connections in setup at once</text>
+  <text class="t" x="820" y="1300">• 8 in setup, one per source, 5 s max</text>
+  </g>
 </svg>

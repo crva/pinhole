@@ -34,7 +34,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 
 ## How it works
 
-![How Pinhole works: share code, introduction through the relay, direct path, token check, forwarding](docs/how-it-works.svg)
+![How Pinhole works: share code, introduction through the relay, direct path, proof of the code, forwarding](docs/how-it-works.svg)
 
 - **The share code** holds the host's public key, its relay URL, the protocol (TCP, UDP, or both on the same port), the port and a 16-byte secret token. No IP address: if no relay is reachable, sharing fails instead. Each share gets a new key and token, so stopping it kills the code.
 - **Proof of the code**: as soon as it connects, through the relay, the joiner sends a proof made from the token and this connection's encryption secret. It reveals nothing about the token and is useless on any other connection. The host drops a connection without a valid proof within 5 s. The token itself is never sent.
@@ -48,6 +48,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 
 - Only the code's holder can connect: the host's key pins the encrypted connection (the relay can't read or impersonate it) and the proof of the token gates every forwarded byte.
 - The joiner listens on `127.0.0.1` only; the host only forwards to its own loopback.
+- Joining fails if another program already uses the local port on any address (`0.0.0.0`, IPv6), since that program could answer `localhost:<port>` in place of the tunnel. On Windows the port also stays reserved while the tunnel runs, so a program started later can't take it.
 - No port is opened on the router: iroh's automatic port mapping (UPnP, NAT-PMP, PCP) is turned off on both sides, so a running Pinhole doesn't make the PC reachable from the internet. Hole punching needs no help from the router.
 - Before connecting, the joiner confirms any address in the code other than n0's relays, its own relay or a relay it trusted earlier. It's usually the host's own relay, but a hand-made code could point anywhere, such as a device on the joiner's network. *Don't ask again* adds the relay to a trusted list, which ⚙ *Settings* shows and lets you edit; raw IP addresses (never in a code made by Pinhole) are always confirmed.
 - Per share: 8 connections in setup (one per IP address or joiner), 128 TCP connections and 64 UDP flows per joiner.
@@ -62,7 +63,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - The shared service must listen on `127.0.0.1` or `0.0.0.0` (TCP also works on `::1`).
 - Game server lists (a launcher's LAN tab) won't show a shared server: they find servers by broadcasting on the local network, and the joiner's port only listens on `127.0.0.1`, so the broadcast never reaches it. Some launchers also refuse `127.0.0.1` as a direct-connect address. Connect from the game itself to `localhost:<port>`, often through a launch option such as `-connect`. Listening on the local network would fix this, but then anyone on the joiner's network (housemates, public Wi-Fi…) could use the tunnel without the code, so Pinhole doesn't offer it for now.
 - Someone who finds the host's IP and port can't get in without the code. Without it, a connection holds one of the 8 setup slots for 5 s at most (one slot per IP address, per /64 block for IPv6), so keeping them all busy takes a steady stream of new connections. A joiner refused meanwhile keeps retrying for up to 5 minutes.
-- A joiner whose app crashed and who rejoins within ~30 s may be refused as "share full" (and the host warned) until the old connection times out.
+- A PC can join a given share only once at a time: both tunnels would use the same key. Stop the first tunnel to join again.
 - On a few strict networks, hole punching only succeeds when the router opens a port for it. Since Pinhole doesn't ask the router to, those pairs fail with *no direct path*.
 - iroh can't forbid the relay outright: packets in flight when the watchdog closes a connection may cross it, still encrypted.
 - n0's default relays are free but rate limited. For heavier use, [run your own](https://docs.iroh.computer/add-a-relay) (`iroh-relay`) or use [managed relays](https://docs.iroh.computer/iroh-services/relays/managed).
