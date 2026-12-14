@@ -66,6 +66,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - A PC can join a given share only once at a time: both tunnels would use the same key. Stop the first tunnel to join again.
 - On a few strict networks, hole punching only succeeds when the router opens a port for it. Since Pinhole doesn't ask the router to, those pairs fail with *no direct path*.
 - iroh can't forbid the relay outright: packets in flight when the watchdog closes a connection may cross it, still encrypted.
+- On Windows, notifications need the installed app: Windows drops them from a `pinhole.exe` started directly, without an error.
 - n0's default relays are free but rate limited. For heavier use, [run your own](https://docs.iroh.computer/add-a-relay) (`iroh-relay`) or use [managed relays](https://docs.iroh.computer/iroh-services/relays/managed).
 
 ## Development
