@@ -40,6 +40,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - **Token check**: the host checks the token in constant time, then gives the joiner a place or answers that the share is full. A joiner that reconnects keeps its place.
 - **Forwarding**: each TCP connection becomes a QUIC stream; each UDP packet a QUIC datagram tagged with its local client. A datagram holds only ~1150 bytes, because it must fit every path of the connection, the relay's standby path included. Bigger UDP packets (common in games) are split into several datagrams and put back together on the other side.
 - **The relay** carries about 50 KB to introduce the PCs, then a keepalive every 5 s on a standby path that Pinhole never uses. It sees both keys, both IP addresses and packet sizes, never the code, the token or your data.
+- **Servers contacted**: the relays only. The host and the joiner each use their own (n0's by default, or the one in *Settings*), and the joiner also contacts the host's relay from the code. Nothing is published to or looked up in a DNS service such as n0's `dns.iroh.link`: the code already carries what the joiner needs. So with your own relay on both sides, no n0 server is contacted.
 
 ## Security
 

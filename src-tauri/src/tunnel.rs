@@ -28,7 +28,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr,
     endpoint::{
         Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig, RecvStream,
-        SendStream, VarInt, presets,
+        SendStream, VarInt, default_relay_mode, presets,
     },
 };
 use n0_future::StreamExt;
@@ -1008,11 +1008,16 @@ pub fn parse_relay(url: &str) -> Result<RelayUrl, Problem> {
     Ok(parsed)
 }
 
+/// `relay`: the relay used for the introduction, n0's public ones when `None`.
 fn endpoint_builder(relay: Option<RelayUrl>) -> Builder {
-    let mut builder = configure(Endpoint::builder(presets::N0));
-    if let Some(url) = relay {
-        builder = builder.relay_mode(RelayMode::custom([url]));
-    }
+    // `Minimal`, not `N0`: that one also publishes every endpoint to n0's DNS service
+    // (dns.iroh.link) every 5 minutes, publicly, and looks keys up there. The share code
+    // already carries the host's key and relay, so the joiner never needs a lookup.
+    let relay_mode = match relay {
+        Some(url) => RelayMode::custom([url]),
+        None => default_relay_mode(),
+    };
+    let builder = configure(Endpoint::builder(presets::Minimal)).relay_mode(relay_mode);
     // Debug builds only: simulate a network where hole punching can't work.
     #[cfg(debug_assertions)]
     if std::env::var_os("PINHOLE_FORCE_RELAY").is_some() {

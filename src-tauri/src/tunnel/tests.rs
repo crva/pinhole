@@ -431,3 +431,65 @@ async fn tcp_service_on_ipv6_loopback_only() {
         "IPv6 should be tried first from now on"
     );
 }
+
+#[tokio::test]
+async fn endpoints_use_no_address_lookup() {
+    // Nothing is published to or looked up in a DNS service (n0's `dns.iroh.link` with
+    // the `N0` preset): the share code carries everything the joiner needs.
+    for relay in [None, Some(parse_relay("https://relay.example.com").unwrap())] {
+        let endpoint = endpoint_builder(relay.clone()).bind().await.unwrap();
+        assert!(endpoint.address_lookup().unwrap().is_empty(), "relay {relay:?}");
+        endpoint.close().await;
+    }
+}
+
+// --- Over the internet -------------------------------------------------------------
+
+/// The real `share` and `join`, through n0's relays: the joiner has only what the code
+/// carries (key and relay URL, no IP) and no address lookup service.
+/// Needs the internet: `cargo test -- --ignored`.
+#[tokio::test]
+#[ignore = "needs the internet (n0's relays)"]
+async fn share_join_through_n0_relays() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let service_port = server.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = server.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+
+    let host = share(Proto::Tcp, service_port, 1, None).await.unwrap();
+    let code = host.ticket.clone().unwrap();
+    let ticket = Ticket::decode(&code).unwrap();
+    assert_eq!(ticket.addr.ip_addrs().count(), 0);
+    assert_eq!(ticket.addr.relay_urls().count(), 1);
+
+    // Any free local port: the service's own is taken on this machine.
+    let guest = join(&code, Some(free_tcp_port().await), None).await.unwrap();
+    wait_for(&guest, "the joiner to connect", |i| i.phase == Phase::Connected).await;
+
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, guest.port)).await.unwrap();
+    client.write_all(b"through the relay's introduction").await.unwrap();
+    let mut buf = [0u8; 32];
+    tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf, b"through the relay's introduction");
+
+    guest.stop().await;
+    host.stop().await;
+}
+
+async fn free_tcp_port() -> u16 {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
