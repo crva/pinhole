@@ -298,8 +298,9 @@ async fn tcp_share_join() {
     tokio::time::timeout(Duration::from_secs(5), closed_rx.recv())
         .await
         .expect("service connection left open");
-    // Stopping releases the local port.
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    // Stopping releases the local port, and joining on it again works even with the
+    // closed connections still in TIME_WAIT.
+    Local::bind(Proto::Tcp, port).await.unwrap();
 }
 
 #[tokio::test]
@@ -404,12 +405,45 @@ async fn joiner_reconnects_after_a_drop() {
     host.stop().await;
 }
 
+/// Another program's socket on `ip`. TCP sockets are left unlistened: it makes no
+/// difference to binding, and listening on all addresses would bring up a Windows
+/// Firewall prompt for the test binary.
+fn bind_other(proto: Proto, ip: IpAddr, only_v6: Option<bool>) -> Option<(Socket, u16)> {
+    let addr = SocketAddr::new(ip, 0);
+    let socket = Socket::new(Domain::for_address(addr), socket_type(proto), None).ok()?;
+    if let Some(only_v6) = only_v6 {
+        socket.set_only_v6(only_v6).ok()?;
+    }
+    socket.bind(&addr.into()).ok()?;
+    let port = socket.local_addr().ok()?.as_socket()?.port();
+    Some((socket, port))
+}
+
 #[tokio::test]
-async fn local_port_in_use_is_reported() {
-    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let port = taken.local_addr().unwrap().port();
-    let err = Local::bind(Proto::Tcp, port).await.err().unwrap();
-    assert_eq!(err, Problem::with(ErrorKind::PortInUse, port));
+async fn port_used_by_another_program_is_reported() {
+    let others = [
+        (IpAddr::from(Ipv4Addr::LOCALHOST), None),
+        (Ipv4Addr::UNSPECIFIED.into(), None),
+        (Ipv6Addr::UNSPECIFIED.into(), Some(false)),
+        (Ipv6Addr::UNSPECIFIED.into(), Some(true)),
+        // Like a Vite dev server on `localhost` (Node resolves it to ::1 on Windows).
+        (Ipv6Addr::LOCALHOST.into(), None),
+    ];
+    for proto in [Proto::Tcp, Proto::Udp] {
+        for (ip, only_v6) in others {
+            // Machines without IPv6 can't run those cases.
+            let Some((_taken, port)) = bind_other(proto, ip, only_v6) else {
+                assert!(ip.is_ipv6(), "can't bind {proto:?} on {ip}");
+                continue;
+            };
+            let err = Local::bind(proto, port).await.err();
+            assert_eq!(
+                err,
+                Some(Problem::with(ErrorKind::PortInUse, port)),
+                "{proto:?} port used on {ip} (IPv6 only: {only_v6:?})"
+            );
+        }
+    }
 }
 
 #[tokio::test]

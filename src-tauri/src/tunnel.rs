@@ -33,6 +33,7 @@ use iroh::{
 };
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
+use socket2::{Domain, Socket, Type};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::AsyncWriteExt,
@@ -761,17 +762,21 @@ enum Local {
 impl Local {
     /// Binds on loopback only: the tunnel is never reachable from the LAN.
     async fn bind(proto: Proto, port: u16) -> Result<Self, Problem> {
+        let problem = |e: io::Error| match e.kind() {
+            io::ErrorKind::AddrInUse => Problem::with(ErrorKind::PortInUse, port),
+            // Privileged ports on Linux, reserved ranges on Windows.
+            io::ErrorKind::PermissionDenied => Problem::with(ErrorKind::PortDenied, port),
+            _ => Problem::with(ErrorKind::Network, e),
+        };
+        if port != 0 {
+            check_port_free(proto, port).map_err(problem)?;
+        }
         let bind_addr = (Ipv4Addr::LOCALHOST, port);
         let bound = match proto {
             Proto::Tcp => TcpListener::bind(bind_addr).await.map(Local::Tcp),
             Proto::Udp => UdpSocket::bind(bind_addr).await.map(Local::Udp),
         };
-        bound.map_err(|e| match e.kind() {
-            io::ErrorKind::AddrInUse => Problem::with(ErrorKind::PortInUse, port),
-            // Privileged ports on Linux, reserved ranges on Windows.
-            io::ErrorKind::PermissionDenied => Problem::with(ErrorKind::PortDenied, port),
-            _ => Problem::with(ErrorKind::Network, e),
-        })
+        bound.map_err(problem)
     }
 
     fn port(&self) -> io::Result<u16> {
@@ -779,6 +784,52 @@ impl Local {
             Local::Tcp(l) => l.local_addr()?.port(),
             Local::Udp(s) => s.local_addr()?.port(),
         })
+    }
+}
+
+/// Where another program may already use the port, each with the IPv6 mode to bind in.
+/// Windows (and the BSD rules macOS follows) let us bind `127.0.0.1` next to a program
+/// listening on all addresses, then send us its loopback connections; a program on
+/// IPv6 only would still answer `localhost:port` in place of the tunnel.
+const OTHER_ADDRESSES: [(IpAddr, Option<bool>); 4] = [
+    (IpAddr::V4(Ipv4Addr::UNSPECIFIED), None),
+    // Dual-stack, the default of Node, Java and .NET servers.
+    (IpAddr::V6(Ipv6Addr::UNSPECIFIED), Some(false)),
+    (IpAddr::V6(Ipv6Addr::UNSPECIFIED), Some(true)),
+    (IpAddr::V6(Ipv6Addr::LOCALHOST), None),
+];
+
+/// Fails when another program uses `port` on any of `OTHER_ADDRESSES`: binding each one,
+/// then releasing it, finds it. A machine without IPv6 just skips those. Binding without
+/// listening brings up no firewall prompt.
+fn check_port_free(proto: Proto, port: u16) -> io::Result<()> {
+    for (ip, only_v6) in OTHER_ADDRESSES {
+        let addr = SocketAddr::new(ip, port);
+        let probe = Socket::new(Domain::for_address(addr), socket_type(proto), None).and_then(|socket| {
+            if let Some(only_v6) = only_v6 {
+                socket.set_only_v6(only_v6)?;
+            }
+            // Like tokio's own TCP bind: TIME_WAIT connections left on the port by an
+            // earlier tunnel don't count. (On Windows this option would steal the port.)
+            #[cfg(unix)]
+            if proto == Proto::Tcp {
+                socket.set_reuse_address(true)?;
+            }
+            socket.bind(&addr.into())
+        });
+        if let Err(e) = probe
+            && matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+fn socket_type(proto: Proto) -> Type {
+    match proto {
+        Proto::Tcp => Type::STREAM,
+        Proto::Udp => Type::DGRAM,
     }
 }
 
