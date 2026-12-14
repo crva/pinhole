@@ -443,10 +443,27 @@ async fn endpoints_use_no_address_lookup() {
     }
 }
 
+#[test]
+fn host_keeps_only_the_relay_in_its_code() {
+    let id = SecretKey::from_bytes(&[7u8; 32]).public();
+    let n0: Vec<RelayUrl> = RelayMode::Default.relay_map().urls();
+    assert!(n0.len() > 1);
+    let code = EndpointAddr::new(id).with_relay_url(n0[1].clone());
+    let dropped = relays_to_drop(&RelayMode::Default, &code);
+    assert_eq!(dropped.len(), n0.len() - 1);
+    assert!(!dropped.contains(&n0[1]));
+
+    // A custom relay is the only one: nothing to drop.
+    let own = parse_relay("https://relay.example.com").unwrap();
+    let code = EndpointAddr::new(id).with_relay_url(own.clone());
+    assert!(relays_to_drop(&RelayMode::custom([own]), &code).is_empty());
+}
+
 // --- Over the internet -------------------------------------------------------------
 
 /// The real `share` and `join`, through n0's relays: the joiner has only what the code
-/// carries (key and relay URL, no IP) and no address lookup service.
+/// carries (key and relay URL, no IP) and no address lookup service, and sits on another
+/// relay than the host, which keeps only its own.
 /// Needs the internet: `cargo test -- --ignored`.
 #[tokio::test]
 #[ignore = "needs the internet (n0's relays)"]
@@ -468,9 +485,19 @@ async fn share_join_through_n0_relays() {
     assert_eq!(ticket.addr.ip_addrs().count(), 0);
     assert_eq!(ticket.addr.relay_urls().count(), 1);
 
+    // The joiner on another n0 relay: the host, which kept only its own, must still reach it.
+    let host_relay = ticket.addr.relay_urls().next().unwrap().clone();
+    let n0: Vec<RelayUrl> = RelayMode::Default.relay_map().urls();
+    let other = n0.into_iter().find(|u| *u != host_relay).unwrap();
     // Any free local port: the service's own is taken on this machine.
-    let guest = join(&code, Some(free_tcp_port().await), None).await.unwrap();
-    wait_for(&guest, "the joiner to connect", |i| i.phase == Phase::Connected).await;
+    let guest = join(&code, Some(free_tcp_port().await), Some(other.clone()))
+        .await
+        .unwrap();
+    let other = Some(other.to_string());
+    wait_for(&guest, "the joiner to connect from its own relay", |i| {
+        i.phase == Phase::Connected && i.home_relay == other
+    })
+    .await;
 
     let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, guest.port)).await.unwrap();
     client.write_all(b"through the relay's introduction").await.unwrap();

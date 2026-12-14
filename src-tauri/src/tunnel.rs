@@ -469,6 +469,7 @@ pub async fn share(proto: Proto, port: u16, max_peers: usize, relay: Option<Rela
     if !(1..=MAX_PEERS).contains(&max_peers) {
         return Err(Problem::with(ErrorKind::InvalidLimit, format!("1 to {MAX_PEERS}")));
     }
+    let mode = relay_mode(relay.clone());
     let endpoint = endpoint_builder(relay.clone())
         .alpns(vec![ALPN.to_vec()])
         .bind()
@@ -485,7 +486,22 @@ pub async fn share(proto: Proto, port: u16, max_peers: usize, relay: Option<Rela
         });
     }
     let addr = ticket_addr(endpoint.addr());
+    // The code can't change, so the host must stay on the relay it names: iroh would
+    // otherwise move to another one it measures faster (e.g. after a network change),
+    // and joiners, who have no other way to find the host, couldn't reach it any more.
+    // The host still reaches joiners on their own relays: iroh dials any relay a peer uses.
+    for url in relays_to_drop(&mode, &addr) {
+        endpoint.remove_relay(&url).await;
+    }
     Ok(start_share(endpoint, addr, proto, port, max_peers))
+}
+
+/// The relays of `mode` that the code (`addr`) doesn't name.
+fn relays_to_drop(mode: &RelayMode, addr: &EndpointAddr) -> Vec<RelayUrl> {
+    let urls: Vec<RelayUrl> = mode.relay_map().urls();
+    urls.into_iter()
+        .filter(|url| !addr.relay_urls().any(|r| r == url))
+        .collect()
 }
 
 fn start_share(endpoint: Endpoint, addr: EndpointAddr, proto: Proto, port: u16, max_peers: usize) -> Tunnel {
@@ -1009,15 +1025,19 @@ pub fn parse_relay(url: &str) -> Result<RelayUrl, Problem> {
 }
 
 /// `relay`: the relay used for the introduction, n0's public ones when `None`.
+fn relay_mode(relay: Option<RelayUrl>) -> RelayMode {
+    match relay {
+        Some(url) => RelayMode::custom([url]),
+        None => default_relay_mode(),
+    }
+}
+
+/// `relay`: as in `relay_mode`.
 fn endpoint_builder(relay: Option<RelayUrl>) -> Builder {
     // `Minimal`, not `N0`: that one also publishes every endpoint to n0's DNS service
     // (dns.iroh.link) every 5 minutes, publicly, and looks keys up there. The share code
     // already carries the host's key and relay, so the joiner never needs a lookup.
-    let relay_mode = match relay {
-        Some(url) => RelayMode::custom([url]),
-        None => default_relay_mode(),
-    };
-    let builder = configure(Endpoint::builder(presets::Minimal)).relay_mode(relay_mode);
+    let builder = configure(Endpoint::builder(presets::Minimal)).relay_mode(relay_mode(relay));
     // Debug builds only: simulate a network where hole punching can't work.
     #[cfg(debug_assertions)]
     if std::env::var_os("PINHOLE_FORCE_RELAY").is_some() {
