@@ -1,4 +1,4 @@
-import { Settings } from "lucide-react";
+import { Settings, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,17 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/i18n";
-import { type CloseAction, getCloseAction, getRelay, isPlainHttp, isValidRelay, setCloseAction, setRelay } from "@/lib/settings";
+import {
+  type CloseAction,
+  getCloseAction,
+  getRelay,
+  getTrustedRelays,
+  isPlainHttp,
+  isValidRelay,
+  setCloseAction,
+  setRelay,
+  setTrustedRelays,
+} from "@/lib/settings";
 
 type Mode = "default" | "custom";
 
@@ -28,6 +38,7 @@ export function SettingsDialog() {
   const [url, setUrl] = useState("");
   const [invalid, setInvalid] = useState(false);
   const [closeAction, setCloseActionState] = useState<CloseAction>("ask");
+  const [trusted, setTrusted] = useState<string[]>([]);
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -37,6 +48,7 @@ export function SettingsDialog() {
       setUrl(saved ?? "");
       setInvalid(false);
       setCloseActionState(getCloseAction());
+      setTrusted(getTrustedRelays());
     }
     setOpen(next);
   }
@@ -48,6 +60,7 @@ export function SettingsDialog() {
     }
     setRelay(mode === "custom" ? url.trim() : null);
     setCloseAction(closeAction);
+    setTrustedRelays(trusted);
     toast.success(t("settings.saved"), { description: t("settings.appliesNext") });
     setOpen(false);
   }
@@ -102,6 +115,29 @@ export function SettingsDialog() {
           )}
 
           <p className="text-xs text-muted-foreground">{t("settings.relayOtherSide")}</p>
+
+          {trusted.length > 0 && (
+            <div className="space-y-1.5 border-t pt-3">
+              <Label className="text-sm font-semibold">{t("settings.trusted")}</Label>
+              <p className="text-xs text-muted-foreground">{t("settings.trustedText")}</p>
+              <ul className="space-y-1">
+                {trusted.map((relay) => (
+                  <li key={relay} className="flex items-center justify-between gap-2 rounded-md border px-2 py-1">
+                    <span className="font-mono text-xs break-all">{relay}</span>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("settings.trustedRemove", { relay })}
+                      onClick={() => setTrusted((list) => list.filter((r) => r !== relay))}
+                    >
+                      <X />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-3 border-t pt-3">
             <Label htmlFor="settings-on-close" className="text-sm font-semibold">
               {t("settings.onClose")}

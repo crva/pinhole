@@ -1,5 +1,6 @@
 const RELAY_KEY = "pinhole.relay";
 const CLOSE_KEY = "pinhole.onClose";
+const TRUSTED_KEY = "pinhole.trustedRelays";
 
 /** What closing the window does: ask each time, keep running in the tray, or quit. */
 export type CloseAction = "ask" | "tray" | "quit";
@@ -61,3 +62,25 @@ export function isValidRelay(url: string): boolean {
 
 /** Plain http: the relay connection itself isn't encrypted (the tunnel still is). */
 export const isPlainHttp = (url: string) => url.trim().toLowerCase().startsWith("http://");
+
+/**
+ * Relays the user chose not to be asked about again when a code uses them (see
+ * `unknown_relay`), exactly as written in those codes. Saved on this PC only.
+ */
+export function getTrustedRelays(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TRUSTED_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((u): u is string => typeof u === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setTrustedRelays(urls: string[]) {
+  try {
+    if (urls.length) localStorage.setItem(TRUSTED_KEY, JSON.stringify([...new Set(urls)]));
+    else localStorage.removeItem(TRUSTED_KEY);
+  } catch {
+    // Storage unavailable: the joiner will be asked again next time.
+  }
+}

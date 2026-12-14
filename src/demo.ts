@@ -130,7 +130,19 @@ export function installDemo() {
   const list = sampleTunnels(view === "details" ? 1 : 2);
   Object.assign(window, {
     __TAURI_INTERNALS__: {
-      invoke: async (cmd: string) => (cmd === "list" ? list() : null),
+      invoke: async (cmd: string, args?: { ticket?: string; trustedRelays?: string[]; confirmed?: boolean }) => {
+        if (cmd === "list") return list();
+        if (cmd === "join") {
+          // A pasted code goes through an unknown relay; one containing "evil" was edited by hand.
+          const relay = "https://relay.example.com/";
+          const evil = args?.ticket?.includes("evil");
+          const unknown = evil ? ["http://192.168.1.1/admin?reboot=1", "192.168.1.1:80"] : [relay];
+          if (!args?.confirmed && (evil || !args?.trustedRelays?.includes(relay)))
+            throw { kind: "unknown_relay", detail: unknown.join("\n") };
+          return { port: 25565 };
+        }
+        return null;
+      },
       transformCallback: () => 0,
     },
   });

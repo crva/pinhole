@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getRelay } from "@/lib/settings";
+import { getRelay, getTrustedRelays } from "@/lib/settings";
 
 export type Proto = "tcp" | "udp";
 
@@ -34,6 +34,8 @@ export type SetupErrorKind =
   | "invalid_relay"
   | "port_in_use"
   | "port_denied"
+  /** `detail`: the addresses the code would contact, one per line. */
+  | "unknown_relay"
   | "relay_unreachable"
   | "network";
 
@@ -72,8 +74,9 @@ export const api = {
   // The relay setting applies to new tunnels; null means iroh's default relays.
   share: (proto: Proto, port: number, maxPeers: number) =>
     invoke<TunnelInfo>("share", { proto, port, maxPeers, relay: getRelay() }),
-  join: (ticket: string, localPort: number | null) =>
-    invoke<TunnelInfo>("join", { ticket, localPort, relay: getRelay() }),
+  /** `confirmed`: the user accepted the addresses of an `unknown_relay` error. */
+  join: (ticket: string, localPort: number | null, confirmed = false) =>
+    invoke<TunnelInfo>("join", { ticket, localPort, relay: getRelay(), trustedRelays: getTrustedRelays(), confirmed }),
   stop: (id: number) => invoke<void>("stop", { id }),
   list: () => invoke<TunnelInfo[]>("list"),
   /** Keeps the app running in the tray (hides the window). */
