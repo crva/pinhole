@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getRelay } from "@/lib/settings";
 
-export type Proto = "tcp" | "udp";
+/** "both": TCP and UDP on the same port number. */
+export type Proto = "tcp" | "udp" | "both";
 
 /** Highest joiner limit of a share: mirrors `MAX_PEERS` in src-tauri/src/tunnel.rs. */
 export const MAX_PEERS = 16;

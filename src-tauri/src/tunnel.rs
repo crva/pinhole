@@ -1,7 +1,7 @@
 //! P2P port forwarding over iroh (QUIC + hole punching).
 //!
-//! The host exposes a local TCP/UDP port; the joiner gets the same port on its own
-//! localhost. TCP connections map to QUIC bidirectional streams, UDP packets map to
+//! The host exposes a local TCP or UDP port, or both on the same port number; the joiner
+//! gets the same port on its own localhost. TCP connections map to QUIC bidirectional streams, UDP packets map to
 //! QUIC datagrams prefixed with a flow id (one flow per local UDP client) and split
 //! into fragments when bigger than a datagram.
 //!
@@ -103,6 +103,10 @@ const ACK_FULL: u8 = 0;
 pub enum Proto {
     Tcp,
     Udp,
+    /// TCP and UDP on the same port number, over one connection: TCP uses streams and
+    /// UDP datagrams, so the two never mix. Must stay last: share codes store the
+    /// variant's index, and older codes must decode the same.
+    Both,
 }
 
 #[derive(Serialize, Clone, Copy, Debug)]
@@ -644,9 +648,15 @@ async fn accept_loop(endpoint: Endpoint, host: Host) {
             }
             drop(setup_slot);
             host.shared.add_conn(conn.clone());
+            let tcp = serve_tcp(conn.clone(), host.service.clone(), &host.cancel);
+            let udp = serve_udp(conn.clone(), host.service.port, &host.cancel);
             match host.proto {
-                Proto::Tcp => serve_tcp(conn.clone(), host.service.clone(), &host.cancel).await,
-                Proto::Udp => serve_udp(conn.clone(), host.service.port, &host.cancel).await,
+                Proto::Tcp => tcp.await,
+                Proto::Udp => udp.await,
+                // Each one ends when the connection closes.
+                Proto::Both => {
+                    tokio::join!(tcp, udp);
+                }
             }
             host.peers.leave(&conn);
         });
@@ -756,29 +766,55 @@ async fn udp_flow(conn: Connection, sock: UdpSocket, id: u32, mut outbound: mpsc
 enum Local {
     Tcp(TcpListener),
     Udp(UdpSocket),
+    /// Same port number for both.
+    Both(TcpListener, UdpSocket),
 }
 
 impl Local {
     /// Binds on loopback only: the tunnel is never reachable from the LAN.
     async fn bind(proto: Proto, port: u16) -> Result<Self, Problem> {
         let bind_addr = (Ipv4Addr::LOCALHOST, port);
-        let bound = match proto {
-            Proto::Tcp => TcpListener::bind(bind_addr).await.map(Local::Tcp),
-            Proto::Udp => UdpSocket::bind(bind_addr).await.map(Local::Udp),
-        };
-        bound.map_err(|e| match e.kind() {
-            io::ErrorKind::AddrInUse => Problem::with(ErrorKind::PortInUse, port),
-            // Privileged ports on Linux, reserved ranges on Windows.
-            io::ErrorKind::PermissionDenied => Problem::with(ErrorKind::PortDenied, port),
-            _ => Problem::with(ErrorKind::Network, e),
-        })
+        match proto {
+            Proto::Tcp => TcpListener::bind(bind_addr)
+                .await
+                .map(Local::Tcp)
+                .map_err(|e| bind_problem(e, port)),
+            Proto::Udp => UdpSocket::bind(bind_addr)
+                .await
+                .map(Local::Udp)
+                .map_err(|e| bind_problem(e, port)),
+            Proto::Both => {
+                let tcp = TcpListener::bind(bind_addr)
+                    .await
+                    .map_err(|e| bind_problem(e, format!("{port} (TCP)")))?;
+                // The port TCP got, in case `port` was 0.
+                let port = tcp
+                    .local_addr()
+                    .map_err(|e| Problem::with(ErrorKind::Network, e))?
+                    .port();
+                let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, port))
+                    .await
+                    .map_err(|e| bind_problem(e, format!("{port} (UDP)")))?;
+                Ok(Local::Both(tcp, udp))
+            }
+        }
     }
 
     fn port(&self) -> io::Result<u16> {
         Ok(match self {
-            Local::Tcp(l) => l.local_addr()?.port(),
+            Local::Tcp(l) | Local::Both(l, _) => l.local_addr()?.port(),
             Local::Udp(s) => s.local_addr()?.port(),
         })
+    }
+}
+
+/// `port`: what the error shows, the port number and, when both are bound, the protocol.
+fn bind_problem(e: io::Error, port: impl ToString) -> Problem {
+    match e.kind() {
+        io::ErrorKind::AddrInUse => Problem::with(ErrorKind::PortInUse, port),
+        // Privileged ports on Linux, reserved ranges on Windows.
+        io::ErrorKind::PermissionDenied => Problem::with(ErrorKind::PortDenied, port),
+        _ => Problem::with(ErrorKind::Network, e),
     }
 }
 
@@ -834,6 +870,10 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
                 match &local {
                     Local::Tcp(listener) => client_tcp(&conn, listener, &cancel).await,
                     Local::Udp(sock) => client_udp(&conn, sock).await,
+                    // Each one ends when the connection closes.
+                    Local::Both(listener, sock) => {
+                        tokio::join!(client_tcp(&conn, listener, &cancel), client_udp(&conn, sock));
+                    }
                 }
                 lost_since = Some(Instant::now());
                 delay = RECONNECT_DELAY;

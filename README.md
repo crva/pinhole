@@ -2,7 +2,7 @@
 
 <h1 align="center">Pinhole</h1>
 
-<p align="center">Share any TCP or UDP port with someone else, peer-to-peer and end-to-end encrypted, without opening a port on your router.</p>
+<p align="center">Share any TCP or UDP port (or both at once) with someone else, peer-to-peer and end-to-end encrypted, without opening a port on your router.</p>
 
 <p align="center">
   <picture>
@@ -35,10 +35,10 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 
 ![How Pinhole works: share code, introduction through the relay, direct path, token check, forwarding](docs/how-it-works.svg)
 
-- **The share code** holds the host's public key, its relay URL, the protocol, the port and a 16-byte secret token. No IP address: if no relay is reachable, sharing fails instead. Each share gets a new key and token, so stopping it kills the code.
+- **The share code** holds the host's public key, its relay URL, the protocol (TCP, UDP, or both on the same port), the port and a 16-byte secret token. No IP address: if no relay is reachable, sharing fails instead. Each share gets a new key and token, so stopping it kills the code.
 - **Direct only**: the relay just introduces the two PCs. Nothing is sent, the token included, until hole punching opens a direct path (20 s at most). If iroh later moves the connection to the relay, it is closed and the joiner reconnects.
 - **Token check**: the host checks the token in constant time, then gives the joiner a place or answers that the share is full. A joiner that reconnects keeps its place.
-- **Forwarding**: each TCP connection becomes a QUIC stream; each UDP packet a QUIC datagram tagged with its local client. A datagram holds only ~1150 bytes, because it must fit every path of the connection, the relay's standby path included. Bigger UDP packets (common in games) are split into several datagrams and put back together on the other side.
+- **Forwarding**: each TCP connection becomes a QUIC stream; each UDP packet a QUIC datagram tagged with its local client. A datagram holds only ~1150 bytes, because it must fit every path of the connection, the relay's standby path included. Bigger UDP packets (common in games) are split into several datagrams and put back together on the other side. A TCP + UDP share carries both over the same connection.
 - **The relay** carries about 50 KB to introduce the PCs, then a keepalive every 5 s on a standby path that Pinhole never uses. It sees both keys, both IP addresses and packet sizes, never the code, the token or your data.
 
 ## Security
@@ -51,6 +51,8 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 ## Known limitations
 
 - Both sides need Pinhole 0.2 or later. 0.1 silently dropped UDP packets over ~1150 bytes, which could get players kicked from game servers; the two versions can't connect to each other.
+- A TCP + UDP code needs a joiner on a version that supports it: 0.2 reports it as an invalid code.
+- TCP + UDP only covers the same port number for both. An app that uses different TCP and UDP ports needs one share per port.
 - A split UDP packet is lost if any of its pieces is, so big packets suffer more on a lossy network.
 - While a place is free, anyone with the code can take it: stop the share when you're done. On the joiner's PC, any program can use the local port.
 - The shared service must listen on `127.0.0.1` or `0.0.0.0` (TCP also works on `::1`).

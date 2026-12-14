@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { TunnelView } from "@/hooks/useTunnels";
 import { useI18n } from "@/i18n";
-import { formatRate } from "@/lib/format";
+import { formatProto, formatRate } from "@/lib/format";
 import { statusText } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
@@ -49,7 +49,7 @@ export function TunnelCard({
           <div className="flex flex-wrap items-center gap-x-2 text-sm font-semibold">
             {share ? t("tunnel.share") : t("tunnel.join")}
             <span className="font-mono text-xs font-normal text-muted-foreground">
-              {info.proto.toUpperCase()} {info.port}
+              {formatProto(info.proto)} {info.port}
             </span>
           </div>
           <p className={cn("truncate text-xs text-muted-foreground", failed && "text-destructive")}>

@@ -1,3 +1,5 @@
+import type { Proto } from "@/api";
+
 let decimal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 let integer = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 let compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -59,3 +61,6 @@ export function describeRelay(url: string | null): { host: string; region: Regio
   const region = (["eu", "usw", "us", "ap"] as const).find((r) => prefix.startsWith(r)) ?? null;
   return { host, region };
 }
+
+/** "TCP", "UDP" or "TCP+UDP". */
+export const formatProto = (proto: Proto) => (proto === "both" ? "TCP+UDP" : proto.toUpperCase());

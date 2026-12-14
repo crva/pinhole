@@ -5,7 +5,7 @@ import { TrafficChart } from "@/components/TrafficChart";
 import { Button } from "@/components/ui/button";
 import type { PeerRate, TunnelView } from "@/hooks/useTunnels";
 import { useI18n } from "@/i18n";
-import { formatBytes, formatDuration, formatRate } from "@/lib/format";
+import { formatBytes, formatDuration, formatProto, formatRate } from "@/lib/format";
 
 /** Everything the average user doesn't need: live stats, graph, relay and per-peer info. */
 export function TunnelDetails({ view, onClose }: { view: TunnelView; onClose: () => void }) {
@@ -22,7 +22,7 @@ export function TunnelDetails({ view, onClose }: { view: TunnelView; onClose: ()
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">{t("details.title")}</h2>
           <p className="font-mono text-xs text-muted-foreground">
-            {info.role === "share" ? t("tunnel.share") : t("tunnel.join")} · {info.proto.toUpperCase()} {info.port}
+            {info.role === "share" ? t("tunnel.share") : t("tunnel.join")} · {formatProto(info.proto)} {info.port}
           </p>
         </div>
         <Button variant="ghost" size="icon-sm" className="max-[819px]:hidden" onClick={onClose} aria-label={t("details.hide")}>
