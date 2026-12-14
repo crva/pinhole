@@ -6,14 +6,18 @@ use std::{
     io::{self, Write},
     path::Path,
     sync::{
-        Mutex, MutexGuard, OnceLock, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
-use tauri::Manager;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
 
-use tunnel::{Problem, Proto, Tunnel, TunnelInfo};
+use tunnel::{PeerEvent, Problem, Proto, Tunnel, TunnelInfo};
+
+/// Sent to the web view when a share's joiner comes, goes or is refused (`JoinerNotice`).
+const JOINER_EVENT: &str = "joiner";
 
 #[derive(Default)]
 struct AppState {
@@ -34,8 +38,11 @@ impl AppState {
         self.identity.get_or_init(rand::random)
     }
 
-    fn insert(&self, tunnel: Tunnel) -> TunnelInfo {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+    fn new_id(&self) -> u32 {
+        self.next_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn insert(&self, id: u32, tunnel: Tunnel) -> TunnelInfo {
         let info = tunnel.info(id);
         self.tunnels().insert(id, tunnel);
         info
@@ -54,16 +61,31 @@ fn relay_of(relay: Option<&str>) -> Result<Option<iroh::RelayUrl>, Problem> {
         .transpose()
 }
 
+/// A `PeerEvent` and the share it happened on, for the web view to notify the user.
+#[derive(Serialize, Clone)]
+struct JoinerNotice {
+    id: u32,
+    proto: Proto,
+    port: u16,
+    #[serde(flatten)]
+    event: PeerEvent,
+}
+
 #[tauri::command]
 async fn share(
+    app: AppHandle,
     state: tauri::State<'_, AppState>,
     proto: Proto,
     port: u16,
     max_peers: usize,
     relay: Option<String>,
 ) -> Result<TunnelInfo, Problem> {
-    let tunnel = tunnel::share(proto, port, max_peers, relay_of(relay.as_deref())?).await?;
-    Ok(state.insert(tunnel))
+    let id = state.new_id();
+    let on_peer = Arc::new(move |event| {
+        let _ = app.emit(JOINER_EVENT, JoinerNotice { id, proto, port, event });
+    });
+    let tunnel = tunnel::share(proto, port, max_peers, relay_of(relay.as_deref())?, on_peer).await?;
+    Ok(state.insert(id, tunnel))
 }
 
 #[tauri::command]
@@ -76,7 +98,7 @@ async fn join(
     let joined: Vec<_> = state.tunnels().values().filter_map(Tunnel::host).collect();
     let relay = relay_of(relay.as_deref())?;
     let tunnel = tunnel::join(&ticket, local_port, relay, state.identity(), &joined).await?;
-    Ok(state.insert(tunnel))
+    Ok(state.insert(state.new_id(), tunnel))
 }
 
 #[tauri::command]
@@ -135,6 +157,7 @@ fn list(state: tauri::State<'_, AppState>) -> Vec<TunnelInfo> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .manage(tray::TrayMenu::default())
         .setup(|app| {

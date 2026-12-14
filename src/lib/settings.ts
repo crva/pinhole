@@ -1,5 +1,6 @@
 const RELAY_KEY = "pinhole.relay";
 const CLOSE_KEY = "pinhole.onClose";
+const NOTIFY_KEY = "pinhole.notify";
 
 /** What closing the window does: ask each time, keep running in the tray, or quit. */
 export type CloseAction = "ask" | "tray" | "quit";
@@ -20,6 +21,24 @@ export function setCloseAction(action: CloseAction) {
     else localStorage.setItem(CLOSE_KEY, action);
   } catch {
     // Not persisted: the dialog will ask again next time.
+  }
+}
+
+/** Whether to show a system notification when a joiner comes, goes or is refused. On by default. */
+export function getNotify(): boolean {
+  try {
+    return localStorage.getItem(NOTIFY_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function setNotify(on: boolean) {
+  try {
+    if (on) localStorage.removeItem(NOTIFY_KEY);
+    else localStorage.setItem(NOTIFY_KEY, "off");
+  } catch {
+    // Storage unavailable: the setting won't survive a restart.
   }
 }
 

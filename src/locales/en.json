@@ -204,6 +204,15 @@
   "settings.onCloseAsk": "Ask each time",
   "settings.onCloseTray": "Keep running in the tray",
   "settings.onCloseQuit": "Quit and stop every tunnel",
+  "settings.notify": "Notify me about joiners",
+  "settings.notifyText": "A system notification when someone joins or leaves one of your shares, or is turned away because it’s full.",
+
+  "notify.joined": "A joiner connected to {share}",
+  "notify.joinedText": "{peer}… is now using your share.",
+  "notify.left": "A joiner left {share}",
+  "notify.leftText": "{peer}… is no longer connected.",
+  "notify.refused": "Someone was turned away from {share}",
+  "notify.refusedText": "They had your code but the share was full. If you didn’t expect this, your code has reached someone else: stop the share and create a new code.",
 
   "close.title": "Close Pinhole?",
   "close.active_one": "{count} tunnel is active.",

@@ -204,6 +204,15 @@
   "settings.onCloseAsk": "Demander à chaque fois",
   "settings.onCloseTray": "Continuer en arrière-plan",
   "settings.onCloseQuit": "Quitter et arrêter tous les tunnels",
+  "settings.notify": "Me prévenir des invités",
+  "settings.notifyText": "Une notification système quand quelqu’un rejoint ou quitte un de tes partages, ou est refusé parce qu’il est plein.",
+
+  "notify.joined": "Un invité s’est connecté à {share}",
+  "notify.joinedText": "{peer}… utilise maintenant ton partage.",
+  "notify.left": "Un invité a quitté {share}",
+  "notify.leftText": "{peer}… n’est plus connecté.",
+  "notify.refused": "Quelqu’un a été refusé sur {share}",
+  "notify.refusedText": "Il avait ton code mais le partage était plein. Si tu ne t’y attendais pas, ton code est arrivé chez quelqu’un d’autre : arrête le partage et crée un nouveau code.",
 
   "close.title": "Fermer Pinhole ?",
   "close.active_one": "{count} tunnel est actif.",

@@ -238,6 +238,28 @@ fn check_port(port: u16) -> Result<(), Problem> {
     Ok(())
 }
 
+/// What happened to a host's joiners, as it happens (see `PeerHook`).
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerEventKind {
+    /// A joiner took a place (not when one takes its own place back after a drop).
+    Joined,
+    /// A joiner's place was freed, other than by the host removing it.
+    Left,
+    /// A joiner had the right code but the share was full.
+    Refused,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PeerEvent {
+    pub kind: PeerEventKind,
+    /// The joiner's key, as in `ConnInfo::remote_id`.
+    pub peer: String,
+}
+
+/// Host: called on each `PeerEvent`, from the tunnel's tasks. Must not block.
+pub type PeerHook = Arc<dyn Fn(PeerEvent) + Send + Sync>;
+
 #[derive(Serialize)]
 pub struct TunnelInfo {
     pub id: u32,
@@ -496,7 +518,14 @@ fn spawn_cancellable(cancel: &CancellationToken, fut: impl Future<Output = ()> +
 /// Expose `localhost:port` to anyone holding the returned ticket.
 /// `relay`: the relay used for the introduction, n0's public ones when `None`.
 /// `max_peers`: how many joiners may be connected at once (1 to `MAX_PEERS`).
-pub async fn share(proto: Proto, port: u16, max_peers: usize, relay: Option<RelayUrl>) -> Result<Tunnel, Problem> {
+/// `on_peer`: told when joiners come, go or are refused.
+pub async fn share(
+    proto: Proto,
+    port: u16,
+    max_peers: usize,
+    relay: Option<RelayUrl>,
+    on_peer: PeerHook,
+) -> Result<Tunnel, Problem> {
     check_port(port)?;
     if !(1..=MAX_PEERS).contains(&max_peers) {
         return Err(Problem::with(ErrorKind::InvalidLimit, format!("1 to {MAX_PEERS}")));
@@ -517,10 +546,17 @@ pub async fn share(proto: Proto, port: u16, max_peers: usize, relay: Option<Rela
         });
     }
     let addr = ticket_addr(endpoint.addr());
-    Ok(start_share(endpoint, addr, proto, port, max_peers))
+    Ok(start_share(endpoint, addr, proto, port, max_peers, on_peer))
 }
 
-fn start_share(endpoint: Endpoint, addr: EndpointAddr, proto: Proto, port: u16, max_peers: usize) -> Tunnel {
+fn start_share(
+    endpoint: Endpoint,
+    addr: EndpointAddr,
+    proto: Proto,
+    port: u16,
+    max_peers: usize,
+    on_peer: PeerHook,
+) -> Tunnel {
     let token: [u8; TOKEN_LEN] = rand::random();
     let ticket = Ticket {
         addr,
@@ -535,6 +571,7 @@ fn start_share(endpoint: Endpoint, addr: EndpointAddr, proto: Proto, port: u16, 
     let peers = Arc::new(Peers {
         max: max_peers,
         state: Mutex::default(),
+        on_peer,
     });
     let service = Arc::new(Service {
         port,
@@ -606,6 +643,7 @@ impl Service {
 struct Peers {
     max: usize,
     state: Mutex<PeersState>,
+    on_peer: PeerHook,
 }
 
 #[derive(Default)]
@@ -626,29 +664,49 @@ enum Admission {
 impl Peers {
     /// Takes a place for `conn`, unless the share is full or its key banned.
     fn admit(&self, conn: &Connection) -> Admission {
-        let mut state = lock(&self.state);
         let id = conn.remote_id();
-        if state.banned.contains(&id) {
-            return Admission::Banned;
+        let (admission, event) = {
+            let mut state = lock(&self.state);
+            if state.banned.contains(&id) {
+                return Admission::Banned;
+            }
+            if let Some(old) = state.conns.remove(&id) {
+                // Its own place back (e.g. after a Wi-Fi drop): not news for the host.
+                old.close(CLOSE_REPLACED.into(), b"reconnected");
+                state.conns.insert(id, conn.clone());
+                (Admission::Admitted, None)
+            } else if state.conns.len() >= self.max {
+                (Admission::Full, Some(PeerEventKind::Refused))
+            } else {
+                state.conns.insert(id, conn.clone());
+                (Admission::Admitted, Some(PeerEventKind::Joined))
+            }
+        };
+        if let Some(kind) = event {
+            self.notify(kind, id);
         }
-        if let Some(old) = state.conns.remove(&id) {
-            old.close(CLOSE_REPLACED.into(), b"reconnected");
-        } else if state.conns.len() >= self.max {
-            return Admission::Full;
-        }
-        state.conns.insert(id, conn.clone());
-        Admission::Admitted
+        admission
     }
 
     /// Frees `conn`'s place, unless a reconnection already took it over (or it had none).
     fn leave(&self, conn: &Connection) {
-        let conns = &mut lock(&self.state).conns;
-        if conns
-            .get(&conn.remote_id())
-            .is_some_and(|c| c.stable_id() == conn.stable_id())
-        {
-            conns.remove(&conn.remote_id());
+        let id = conn.remote_id();
+        let freed = {
+            let conns = &mut lock(&self.state).conns;
+            let own = conns.get(&id).is_some_and(|c| c.stable_id() == conn.stable_id());
+            own && conns.remove(&id).is_some()
+        };
+        if freed {
+            self.notify(PeerEventKind::Left, id);
         }
+    }
+
+    /// Called without holding `state`, so the hook can't deadlock against `Peers`.
+    fn notify(&self, kind: PeerEventKind, id: EndpointId) {
+        (self.on_peer)(PeerEvent {
+            kind,
+            peer: id.to_string(),
+        });
     }
 
     fn is_banned(&self, id: &EndpointId) -> bool {

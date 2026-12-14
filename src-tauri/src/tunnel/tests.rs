@@ -215,12 +215,20 @@ async fn local_share(proto: Proto, port: u16) -> Tunnel {
 }
 
 async fn local_share_max(proto: Proto, port: u16, max_peers: usize) -> Tunnel {
+    local_share_events(proto, port, max_peers).await.0
+}
+
+/// A share that records its `PeerEvent`s.
+async fn local_share_events(proto: Proto, port: u16, max_peers: usize) -> (Tunnel, Arc<Mutex<Vec<PeerEvent>>>) {
     let endpoint = local_endpoint(true).await;
     let addr = EndpointAddr::from_parts(
         endpoint.id(),
         endpoint.bound_sockets().into_iter().map(TransportAddr::Ip),
     );
-    start_share(endpoint, addr, proto, port, max_peers)
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let recorded = events.clone();
+    let on_peer: PeerHook = Arc::new(move |event| lock(&recorded).push(event));
+    (start_share(endpoint, addr, proto, port, max_peers, on_peer), events)
 }
 
 async fn local_join(ticket: Ticket) -> Tunnel {
@@ -402,6 +410,54 @@ async fn joiner_reconnects_after_a_drop() {
 
     guest.stop().await;
     host.stop().await;
+}
+
+async fn wait_events(events: &Mutex<Vec<PeerEvent>>, what: &str, count: usize) {
+    for _ in 0..100 {
+        if lock(events).len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}: {:?}", lock(events));
+}
+
+#[tokio::test]
+async fn host_is_told_about_joiners() {
+    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (host, events) = local_share_events(Proto::Tcp, server.local_addr().unwrap().port(), 1).await;
+    let event = |kind, peer: &Tunnel| PeerEvent {
+        kind,
+        peer: peer.endpoint.id().to_string(),
+    };
+
+    let first = local_join(ticket_of(&host)).await;
+    wait_events(&events, "the joiner to be announced", 1).await;
+    let refused = local_join(ticket_of(&host)).await;
+    wait_for(&refused, "the second joiner to be refused", |i| {
+        i.phase == Phase::Failed
+    })
+    .await;
+
+    // Removed by the host, who knows already: no `Left`.
+    host.disconnect(&first.endpoint.id().to_string(), false);
+    wait_for(&first, "the joiner to be kicked", |i| i.phase == Phase::Failed).await;
+
+    let last = local_join(ticket_of(&host)).await;
+    wait_for(&last, "the last joiner to connect", |i| i.phase == Phase::Connected).await;
+    let expected = [
+        event(PeerEventKind::Joined, &first),
+        event(PeerEventKind::Refused, &refused),
+        event(PeerEventKind::Joined, &last),
+        event(PeerEventKind::Left, &last),
+    ];
+    last.stop().await;
+    wait_events(&events, "the last joiner to leave", expected.len()).await;
+    assert_eq!(*lock(&events), expected);
+
+    for t in [refused, first, host] {
+        t.stop().await;
+    }
 }
 
 /// An endpoint with `key`, like the one a joiner gets when it joins the same share again.

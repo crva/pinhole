@@ -22,6 +22,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - **One joiner at a time** by default (up to 16, reset to 1 for each new share). If someone with the code is turned away because the share is full, the host is warned: the code has leaked, so stop the share and create a new one.
 - **Dropped connections** are retried automatically for 5 minutes. When a connection fails, the card says why and what to try.
 - **Closing the window** asks whether to keep running in the system tray or quit (which stops every tunnel). Right-click the tray icon to quit later. The choice can be remembered (⚙ *Settings*).
+- **Notifications**: the host gets a system notification when a joiner connects, leaves, or is turned away because the share is full, unless Pinhole's window has the focus. They can be turned off in ⚙ *Settings*.
 - **Your own relay** (optional): ⚙ *Settings* → *My own relay*, e.g. `https://relay.example.com`. The share code carries the host's relay, so both sides don't need the same setting.
 
 <p align="center">
@@ -47,7 +48,7 @@ Built with [iroh](https://iroh.computer) (QUIC + hole punching), [Tauri 2](https
 - Only the code's holder can connect: the host's key pins the encrypted connection (the relay can't read or impersonate it) and the token gates every forwarded byte.
 - The joiner listens on `127.0.0.1` only; the host only forwards to its own loopback.
 - Per share: 8 connections in setup, 128 TCP connections and 64 UDP flows per joiner.
-- The web view is locked down: a strict Content Security Policy (bundled code only, no remote content, no `eval`) and a Tauri capability limited to the app's own commands and its window size. Inputs are validated again in Rust, and text from the other side is never displayed.
+- The web view is locked down: a strict Content Security Policy (bundled code only, no remote content, no `eval`) and a Tauri capability limited to the app's own commands, its window size and showing notifications. Inputs are validated again in Rust, and text from the other side is never displayed.
 
 ## Known limitations
 

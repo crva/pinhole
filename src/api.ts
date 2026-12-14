@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getRelay } from "@/lib/settings";
 
 export type Proto = "tcp" | "udp";
@@ -79,6 +80,17 @@ export interface TunnelInfo {
   connections: ConnInfo[];
 }
 
+/** Host: a joiner came, went or was refused because the share was full (`JoinerNotice` in lib.rs). */
+export interface JoinerEvent {
+  /** The share's `TunnelInfo.id`. */
+  id: number;
+  proto: Proto;
+  port: number;
+  kind: "joined" | "left" | "refused";
+  /** The joiner's key, as in `ConnInfo.remote_id`. */
+  peer: string;
+}
+
 export const api = {
   // The relay setting applies to new tunnels; null means iroh's default relays.
   share: (proto: Proto, port: number, maxPeers: number) =>
@@ -94,4 +106,6 @@ export const api = {
   /** Stops every tunnel and exits. */
   quit: () => invoke<void>("quit"),
   trayLabels: (show: string, quit: string) => invoke<void>("tray_labels", { show, quit }),
+  /** Resolves to a function that stops listening. */
+  onJoiner: (handler: (event: JoinerEvent) => void) => listen<JoinerEvent>("joiner", (e) => handler(e.payload)),
 };
