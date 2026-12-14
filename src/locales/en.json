@@ -90,6 +90,7 @@
   "badge.waiting": "Waiting",
 
   "status.connecting": "Connecting to host…",
+  "status.connectingWhy": "Connecting to host… ({error})",
   "status.connected": "Connected (direct)",
   "status.reconnecting": "Connection lost, retrying…",
   "status.peers_one": "{count} joiner connected (direct)",
@@ -111,6 +112,7 @@
   "failure.unreachable": "The host does not respond",
   "failure.wrong_code": "Share code refused",
   "failure.full": "The host’s share is full",
+  "failure.busy": "The host is busy with other connections",
   "failure.timeout": "No response during setup",
   "failure.closed": "Connection closed",
   "failure.relay_path": "Direct path lost",
@@ -119,6 +121,7 @@
   "help.unreachable": "The share may have been stopped, or the host’s computer is offline. Check with the host, and ask for a new code if they shared again.",
   "help.wrong_code": "This code is no longer valid: the host probably stopped and restarted the share. Ask them for the new code.",
   "help.full": "The code is right, but the host only allows a limited number of people at once. Ask them to make room or to raise the limit.",
+  "help.busy": "The host received too many connection attempts at once, maybe from someone without the code. Try again in a moment.",
   "help.timeout": "The host stopped answering while connecting. Try again in a moment.",
   "help.closed": "The connection was closed before it was ready. Try again in a moment.",
   "help.relay_path": "The direct path between your computers broke, and Pinhole doesn’t fall back to the relay. Try again in a moment.",

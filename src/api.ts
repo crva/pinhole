@@ -38,7 +38,7 @@ export type SetupErrorKind =
   | "network";
 
 /** Why a connection attempt failed (`TunnelInfo.problem`). */
-export type FailureKind = "no_direct" | "unreachable" | "wrong_code" | "full" | "timeout" | "closed" | "relay_path";
+export type FailureKind = "no_direct" | "unreachable" | "wrong_code" | "full" | "busy" | "timeout" | "closed" | "relay_path";
 
 /** `detail`: technical detail (English) or the value at fault, e.g. the port. */
 export interface Problem<K = SetupErrorKind | FailureKind> {

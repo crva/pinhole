@@ -8,7 +8,7 @@ export function statusText(info: TunnelInfo, t: Translate): string {
     case "waiting":
       return failure ? t("status.waitingLast", { error: failure }) : t("status.waiting");
     case "connecting":
-      return t("status.connecting");
+      return failure ? t("status.connectingWhy", { error: failure }) : t("status.connecting");
     case "connected":
       return info.role === "share" ? t("status.peers", { count: info.peers }) : t("status.connected");
     case "reconnecting":

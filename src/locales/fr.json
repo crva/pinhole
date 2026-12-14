@@ -90,6 +90,7 @@
   "badge.waiting": "En attente",
 
   "status.connecting": "Connexion à l'hôte…",
+  "status.connectingWhy": "Connexion à l'hôte… ({error})",
   "status.connected": "Connecté (direct)",
   "status.reconnecting": "Connexion perdue, nouvelle tentative…",
   "status.peers_one": "{count} invité connecté (direct)",
@@ -111,6 +112,7 @@
   "failure.unreachable": "L’hôte ne répond pas",
   "failure.wrong_code": "Code de partage refusé",
   "failure.full": "Le partage de l’hôte est plein",
+  "failure.busy": "L’hôte est occupé par d’autres connexions",
   "failure.timeout": "Pas de réponse pendant la connexion",
   "failure.closed": "Connexion fermée",
   "failure.relay_path": "Chemin direct perdu",
@@ -119,6 +121,7 @@
   "help.unreachable": "Le partage a peut-être été arrêté, ou le PC de l’hôte est hors ligne. Vérifie avec l’hôte, et demande-lui un nouveau code s’il a repartagé.",
   "help.wrong_code": "Ce code n’est plus valable : l’hôte a sans doute arrêté puis relancé le partage. Demande-lui le nouveau code.",
   "help.full": "Le code est bon, mais l’hôte n’accepte qu’un nombre limité de personnes à la fois. Demande-lui de libérer une place ou d’augmenter la limite.",
+  "help.busy": "L’hôte a reçu trop de tentatives de connexion à la fois, peut-être de quelqu’un sans le code. Réessaie dans un moment.",
   "help.timeout": "L’hôte a cessé de répondre pendant la connexion. Réessaie dans un moment.",
   "help.closed": "La connexion a été fermée avant d’être prête. Réessaie dans un moment.",
   "help.relay_path": "Le chemin direct entre vos ordinateurs s’est coupé, et Pinhole ne bascule pas sur le relais. Réessaie dans un moment.",

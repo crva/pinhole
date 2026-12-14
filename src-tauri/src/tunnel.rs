@@ -11,7 +11,7 @@
 //! iroh selects a relay path.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -27,8 +27,8 @@ use bytes::Bytes;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr,
     endpoint::{
-        Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig, RecvStream,
-        SendStream, VarInt, presets,
+        Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr, QuicTransportConfig,
+        RecvStream, SendStream, TransportErrorCode, VarInt, presets,
     },
 };
 use n0_future::StreamExt;
@@ -67,7 +67,8 @@ const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 /// Highest joiner limit a share can be given (the user picks 1 by default).
 /// Mirrored by `MAX_LIMIT` in src/components/ShareForm.tsx.
 pub const MAX_PEERS: usize = 16;
-/// Connections still in hole punching / token check, per share.
+/// Connections still in hole punching / token check, per share, at most one per source
+/// (see `Source`).
 const MAX_PENDING: usize = 8;
 /// Concurrent TCP connections per peer (enforced by QUIC on the host, by a semaphore on the joiner).
 const MAX_TCP_STREAMS: u32 = 128;
@@ -145,6 +146,8 @@ pub enum ErrorKind {
     Unreachable,
     WrongCode,
     Full,
+    /// The host refused to start the connection: its setup slots were taken. Retried.
+    Busy,
     Timeout,
     Closed,
     RelayPath,
@@ -600,12 +603,75 @@ impl Peers {
     }
 }
 
+/// Where a connection in setup comes from: one source holds at most one setup slot, so
+/// a single address can't take them all and lock joiners out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Source {
+    /// Direct: the sender's IP, whatever the port. IPv6 by /64, the block a single home
+    /// or server usually gets.
+    Ip(IpAddr),
+    /// Through a relay: the sender's key, which the relay checked. Joiners always arrive
+    /// this way first (the code holds no IP), and joiners on the same relay stay apart.
+    /// Keys are free to make, and our ID shows in any direct handshake, so this doesn't
+    /// stop a flood through the relay: see issue #26.
+    Relayed(EndpointId),
+    Other,
+}
+
+impl Source {
+    fn of(addr: &IncomingAddr) -> Self {
+        match addr {
+            IncomingAddr::Ip(a) => Source::Ip(match a.ip().to_canonical() {
+                IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX))),
+                ip => ip,
+            }),
+            IncomingAddr::Relay { endpoint_id, .. } => Source::Relayed(*endpoint_id),
+            _ => Source::Other,
+        }
+    }
+}
+
+/// The sources of the connections in setup.
+#[derive(Default)]
+struct Setups(Mutex<HashSet<Source>>);
+
+/// A setup slot, given back when dropped.
+struct SetupSlot {
+    setups: Arc<Setups>,
+    source: Source,
+}
+
+impl Setups {
+    fn take(self: &Arc<Self>, source: Source) -> Option<SetupSlot> {
+        let mut sources = lock(&self.0);
+        (sources.len() < MAX_PENDING && sources.insert(source)).then(|| SetupSlot {
+            setups: self.clone(),
+            source,
+        })
+    }
+}
+
+impl Drop for SetupSlot {
+    fn drop(&mut self) {
+        lock(&self.setups.0).remove(&self.source);
+    }
+}
+
 async fn accept_loop(endpoint: Endpoint, host: Host) {
     // Anyone who finds our IP and port can open a QUIC connection with our ALPN, code
     // or not: cap the connections in setup. Authenticated joiners are capped by `Peers`.
-    let pending = Arc::new(Semaphore::new(MAX_PENDING));
+    let setups = Arc::new(Setups::default());
     while let Some(incoming) = endpoint.accept().await {
-        let Ok(setup_slot) = pending.clone().try_acquire_owned() else {
+        let addr = incoming.remote_addr();
+        // A direct sender first proves it receives at its address (a QUIC retry, one more
+        // round trip): otherwise spoofed packets could take slots in other addresses' names.
+        if matches!(addr, IncomingAddr::Ip(_)) && !incoming.remote_addr_validated() {
+            if let Err(e) = incoming.retry() {
+                e.into_incoming().refuse();
+            }
+            continue;
+        }
+        let Some(setup_slot) = setups.take(Source::of(&addr)) else {
             incoming.refuse();
             continue;
         };
@@ -824,6 +890,7 @@ fn start_join(endpoint: Endpoint, ticket: Ticket, local: Local) -> Result<Tunnel
 /// backoff for `RECONNECT_FOR`. Giving up releases the local port. Never falls back
 /// to the relay.
 async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: CancellationToken, ticket: Ticket, local: Local) {
+    let started = Instant::now();
     let mut lost_since: Option<Instant> = None;
     let mut delay = RECONNECT_DELAY;
     loop {
@@ -840,7 +907,9 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
                 closed(&conn)
             }
             Err(problem) => {
-                let retry = !problem.kind.is_final() && lost_since.is_some_and(|t| t.elapsed() < RECONNECT_FOR);
+                // A busy host is retried from the first attempt: its setup slots free up within seconds.
+                let since = lost_since.or((problem.kind == ErrorKind::Busy).then_some(started));
+                let retry = !problem.kind.is_final() && since.is_some_and(|t| t.elapsed() < RECONNECT_FOR);
                 if !retry {
                     shared.update(Phase::Failed, Some(problem));
                     endpoint.close().await;
@@ -849,7 +918,12 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
                 problem
             }
         };
-        shared.update(Phase::Reconnecting, Some(problem));
+        let phase = if lost_since.is_some() {
+            Phase::Reconnecting
+        } else {
+            Phase::Connecting
+        };
+        shared.update(phase, Some(problem));
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(RECONNECT_DELAY_MAX);
     }
@@ -858,7 +932,7 @@ async fn client_loop(endpoint: Endpoint, shared: Arc<Shared>, cancel: Cancellati
 async fn connect(endpoint: &Endpoint, ticket: &Ticket, cancel: &CancellationToken) -> Result<Connection, Problem> {
     let conn = match tokio::time::timeout(CONNECT_TIMEOUT, endpoint.connect(ticket.addr.clone(), ALPN)).await {
         Err(_) => return Err(Problem::new(ErrorKind::Unreachable)),
-        Ok(Err(e)) => return Err(Problem::with(ErrorKind::Unreachable, connect_detail(e))),
+        Ok(Err(e)) => return Err(connect_problem(e)),
         Ok(Ok(conn)) => conn,
     };
     let setup = async {
@@ -1094,15 +1168,22 @@ fn close_detail(reason: ConnectionError) -> String {
     }
 }
 
-fn connect_detail(e: ConnectError) -> String {
-    match e {
+fn connect_problem(e: ConnectError) -> Problem {
+    let reason = match e {
         ConnectError::Connection { source, .. }
         | ConnectError::Connecting {
             source: ConnectingError::ConnectionError { source, .. },
             ..
-        } => close_detail(source),
-        other => other.to_string(),
-    }
+        } => source,
+        other => return Problem::with(ErrorKind::Unreachable, other),
+    };
+    let kind = match &reason {
+        ConnectionError::ConnectionClosed(c) if c.error_code == TransportErrorCode::CONNECTION_REFUSED => {
+            ErrorKind::Busy
+        }
+        _ => ErrorKind::Unreachable,
+    };
+    Problem::with(kind, close_detail(reason))
 }
 
 /// Copies both ways until both directions finish or the connection closes (an idle
